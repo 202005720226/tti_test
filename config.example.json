@@ -1,0 +1,16 @@
+{
+  "api_url": "https://agentsandbox.cn-southwest-2.myhuaweicloud.com",
+  "sandbox_url": "",
+  "gateway_id": "",
+  "image": "",
+  "cpu": 2,
+  "memory": 8192,
+  "app_port": 18789,
+  "health_path": "/healthz",
+  "start_cmd": "node /app/openclaw.mjs gateway",
+  "ready_cmd": "curl -sf http://localhost:18789/healthz",
+  "env_vars": {"OPENCLAW_CONFIG_PATH": "/home/node/.openclaw/openclaw.json"},
+  "user": "node",
+  "cwd": "/home/node",
+  "config_path": "/home/node/.openclaw/openclaw.json"
+}

@@ -1,0 +1,4 @@
+-c constraints.txt
+e2b==2.42.0
+httpx==0.28.1
+./vendor/agentsphere_e2b_patch-0.2.0-py3-none-any.whl
