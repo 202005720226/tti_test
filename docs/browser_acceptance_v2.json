@@ -1,0 +1,75 @@
+{
+  "source": "REAL_CHROME_LOCAL_MOCK_SERVER_NOT_CLOUD",
+  "checks": [
+    {
+      "name": "five_equal_cards_p99_right",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "p99_actual_samples",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "serial_fixed_one",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "default_interval_two",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "config_order",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "three_rounds_five_total15",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "engine_and_pool_scope",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "invalid_51",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "history_reports_visible",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "cancel_button_visible",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "cancel_status_stopped",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "invalid_combination_button_is_testable",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "invalid_diagnostic_prevented",
+      "passed": true,
+      "value": true
+    }
+  ],
+  "screenshots": [
+    "batch_ui_desktop_v2.png",
+    "batch_ui_narrow_v2.png"
+  ],
+  "passed": true
+}

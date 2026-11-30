@@ -1,0 +1,35 @@
+# AgentSphere-Lab Web端功能核验清单
+
+核验日期：2026-11-23。项目不是 Git 仓库。以下为静态源码证据，不等于云端端到端验证。
+
+| 手册功能 | 前端代码依据 | 后端实现依据 | 是否已核实 |
+| --- | --- | --- | --- |
+| 连接及显示密钥 | static/app.js:288 | server.py:178；core.py:173 | 源码已核实；在线未执行 |
+| 模板查询 | static/app.js:45 | server.py:132；core.py:242 | 源码已核实；在线未执行 |
+| 快照选择 | static/app.js:48 | server.py:144；core.py:267 | 源码已核实；在线未执行 |
+| 模板创建与构建 | static/app.js:290 | server.py:187；core.py:393 | 源码已核实；在线未执行 |
+| 构建日志 | static/app.js:274 | server.py:156；core.py:51 | 源码已核实；在线未执行 |
+| 实例创建 | static/app.js:295 | server.py:187；core.py:487 | 源码已核实；在线未执行 |
+| 连接实例 | static/app.js:296 | server.py:187；core.py:487 | 源码已核实；在线未执行 |
+| 云端实例列表 | static/app.js:298 | server.py:134；core.py:230 | 源码已核实；在线未执行 |
+| 实例动作及销毁 | static/app.js:234 | server.py:207；core.py:540 | 源码已核实；在线未执行 |
+| 远程命令与批准 | static/app.js:238 | server.py:268；core.py:230 | 源码已核实；在线未执行 |
+| 访问和令牌弹窗 | static/app.js:244 | server.py:238；core.py:540 | 源码已核实；在线未执行 |
+| TTI 参数与提交 | static/app.js:328 | server.py:187；core.py:899 | 源码已核实；在线未执行 |
+| TTI 计时与清理 | static/app.js:171 | server.py:125；core.py:601 | 源码已核实；在线未执行 |
+| 并行与分波 | static/app.js:310 | server.py:187；core.py:766 | 源码已核实；在线未执行 |
+| 统计 | static/app.js:171 | server.py:125；core.py:322 | 源码已核实；在线未执行 |
+| 停止任务 | static/app.js:210 | server.py:189；core.py:958 | 源码已核实；在线未执行 |
+| 报告下载 | static/app.js:155 | server.py:159；core.py:994 | 源码已核实；在线未执行 |
+| 报告持久化 | static/app.js:192 | server.py:159；core.py:958 | 源码已核实；在线未执行 |
+
+## 差异及限制
+
+- 页面测量说明错误地将 Sandbox TTI 终点写成健康检查；core.py 的首次命令终点才是现行实现。
+- Wave 切换默认并发 8、3 波；其他诊断的轮数等于并发约束不可套用 Wave。
+- 网页 parallel_delay 有创建后屏障，不等同独立 CLI 毫秒延迟。
+- 旧磁盘报告不会自动恢复到当前会话。
+- 当前云端实例列表 limit=100，无翻页 UI。
+- 浏览器访问 8765 被拒绝，真实截图 0 张；所有截图待补。
+- 历史 Wave CSV 已核对 18/24、21/24；独立 CLOUD 元数据已核对 200/1000 ms 仍有 upstream。
+- 未进行云端请求，未执行测试或安装依赖，未修改业务文件。

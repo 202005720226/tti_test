@@ -38,6 +38,8 @@ class WaveTests(unittest.TestCase):
             self.assertEqual(len(created),len(killed))
             for report in (core.report_csv(job),core.report_markdown(job),core.report_html(job)):
                 self.assertNotIn('mock-traffic',report)
+            if preflight:
+                self.assertEqual(created, []); self.assertEqual(job.rows, []); return job
             self.assertEqual(len(job.rows),2 if cleanup or cancel else 6)
             self.assertEqual([r['wave_id'] for r in job.rows], [1,1] if cleanup or cancel else [1,1,2,2,3,3])
             if fail:

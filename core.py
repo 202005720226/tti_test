@@ -31,8 +31,6 @@ from urllib.parse import urlsplit
 import httpx
 from e2b import Sandbox
 
-from swr_upload import push_image, upload_config
-
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
 DEFAULTS = {
@@ -55,13 +53,14 @@ CSV_FIELDS = ["exceptions", "experiment", "instance_ref", "timeline", "request_i
 
 WAVE_FIELDS = "wave_id wave_position wave_start_at create_start_at create_end_at create_to_command_ms first_command_status first_command_error first_command_duration_ms recovery_attempts recovery_success recovery_time_ms recovery_details diagnostic_health_status".split()
 CSV_FIELDS += WAVE_FIELDS
+CSV_FIELDS += "round_id sandbox_index execution_engine connection_strategy scheduled_at create_request_started_at create_response_at command_ready_at application_ready_at cleanup_started_at cleanup_finished_at batch_metrics resource_state create_started_monotonic measurement_finished_monotonic cleanup_started_monotonic cleanup_finished_monotonic overall_p99_ms p99_algorithm p99_valid_samples".split()
 CSV_FIELDS += "create_success first_command_success target_build_valid cleanup_success overall_success experiment_metadata diagnostic_wait_ms barrier_release_at command_start_at error_diagnostics".split()
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_JOBS = set()
 
 
 def experiment_metadata(job, config):
-    names = ("diagnostic", "mode", "runs", "concurrency", "wave_count", "ready_timeout", "diagnostic_delay", "recovery_enabled", "template_id", "build_id", "health_request_timeout", "health_max_attempts", "poll_interval", "app_port", "health_path")
+    names = ("rounds", "batch_interval_seconds", "execution_engine", "connection_strategy", "diagnostic", "mode", "runs", "concurrency", "wave_count", "ready_timeout", "diagnostic_delay", "recovery_enabled", "template_id", "build_id", "health_request_timeout", "health_max_attempts", "poll_interval", "app_port", "health_path")
     defaults = dict(diagnostic="none", mode="serial", concurrency=1, wave_count=0, diagnostic_delay=1, recovery_enabled=True)
     configured = {n: config.get(n, defaults.get(n)) for n in names}
     digest = hashlib.sha256()
@@ -93,7 +92,7 @@ def error_diagnostics(exc, stage):
 
 
 def finalize_facts(row):
-    row.update(create_success=bool(row.get("sandbox_id")),
+    row.update(create_success=None if row.get("resource_state")=="UNKNOWN_RESOURCE_STATE" else bool(row.get("sandbox_id")),
                first_command_success=row.get("sandbox_status") == "success",
                cleanup_success=(not bool(row.get("cleanup_error"))) if row.get("sandbox_id") else None)
     row["overall_success"] = row.get("status") == "success" and row.get("target_build_valid") is True and row["cleanup_success"] is True
@@ -325,9 +324,18 @@ class Job:
 
 
 def statistics_for(rows):
-    values = [float(r["sandbox_tti_ms"]) for r in rows if r.get("sandbox_status") == "success" and ("target_build_valid" not in r or r.get("target_build_valid") in (True, "True"))]
+    values=[]
+    missing_samples=0
+    for row in rows:
+        if row.get("sandbox_status") != "success" or ("target_build_valid" in row and row.get("target_build_valid") not in (True,"True")):continue
+        try:
+            value=float(row.get("sandbox_tti_ms"))
+            if not math.isfinite(value) or value<0:raise ValueError("invalid sample")
+            values.append(value)
+        except (TypeError,ValueError):missing_samples+=1
+
     rate = lambda count: round(count / len(rows) * 100, 2) if rows else None
-    return {"first_command_success_rate": rate(sum(r.get("sandbox_status") == "success" for r in rows)), "sandbox_tti_success_rate": rate(len(values)),
+    return {"missing_valid_samples": missing_samples, "first_command_success_rate": rate(sum(r.get("sandbox_status") == "success" for r in rows)), "sandbox_tti_success_rate": rate(len(values)),
             "openclaw_ready_success_rate": rate(sum(r.get("openclaw_ready_status") == "success" for r in rows)),
             "round_success_rate": rate(sum(r.get("status") == "success" and not r.get("cleanup_error") for r in rows)),
             "metric": "Sandbox TTI", "create_success_rate": round(sum(r.get("create_ms") not in (None, "") for r in rows) / len(rows) * 100, 2) if rows else None, "attempted": len(rows), "success": len(values),
@@ -335,8 +343,12 @@ def statistics_for(rows):
             "mean": round(statistics.mean(values), 2) if values else None,
             "p50": round(statistics.median(values), 2) if values else None,
             "min": min(values) if values else None, "max": max(values) if values else None,
+            "p99": sorted(values)[math.ceil(len(values) * .99) - 1] if values else None,
+            "p99_limited_samples": len(values) < 100,
+            "failed_count": sum(r.get("status") == "failed" for r in rows),
+            "timeout_count": sum("Timeout" in str(r.get("exception_type", "")) or r.get("health_stop_reason") == "deadline_exceeded" for r in rows),
             "p95": sorted(values)[math.ceil(len(values) * .95) - 1] if len(values) >= 20 else None,
-            "cleanup_failures": sum(bool(r["cleanup_error"]) for r in rows)}
+            "cleanup_failures": sum(bool(r.get("cleanup_error")) for r in rows)}
 
 
 def build_config(body, settings):
@@ -449,7 +461,7 @@ def remember_sandbox(session, sdk, tid, bid, cfg, owned=True):
 
 
 def sandbox_public(row):
-    return {k: row.get(k) for k in ("id", "template_id", "build_id", "created_at", "state", "owned", "warning")}
+    return {k: row.get(k) for k in ("id", "template_id", "build_id", "created_at", "state", "owned", "warning", "end_at")}
 
 
 class BuildMismatch(RuntimeError):
@@ -496,6 +508,7 @@ def work_sandbox(job, cloud, config):
         sdk = Sandbox.connect(sid, **cloud.settings.sdk_options())
         data = cloud.request("GET", f"/sandboxes/{sid}")[0]
         row = remember_sandbox(job.session, sdk, data.get("templateID"), data.get("buildID"), cloud.settings, False)
+        row["end_at"] = data.get("endAt")
     else:
         cloud.chosen_build(tid, bid)
         job.result["phase"] = "creating"
@@ -544,6 +557,9 @@ def headers_for(sdk, port):
         raise RuntimeError("SDK 没有返回完整访问令牌")
     return {"E2b-Sandbox-Id": sdk.sandbox_id, "E2b-Sandbox-Port": str(port),
             "E2b-Traffic-Access-Token": sdk.traffic_access_token, "X-Access-Token": sdk._envd_access_token}
+
+
+from batch_common import ApplicationHTTP
 
 
 def health_get(url, headers, timeout):
@@ -609,7 +625,7 @@ def tti_round(job, cloud, config, number):
     gate_passed = False
     sdk = None
     # 目标校验与 HTTP 客户端初始化都在计时外。每轮重新验证，避免构建切换后测错版本。
-    template = cloud.chosen_build(config["template_id"], config["build_id"])
+    template = getattr(job, "prepared_target", None) or cloud.chosen_build(config["template_id"], config["build_id"])
     with job.lock:
         if "environment" not in job.result:
             versions = {}
@@ -624,10 +640,10 @@ def tti_round(job, cloud, config, number):
                 "api_url": cloud.settings.api_url, "sandbox_url": cloud.settings.sandbox_url,
                 "versions": versions,
             }
-    with httpx.Client(follow_redirects=False) as client:
+    with (contextlib.nullcontext() if hasattr(job,"prepared_target") else httpx.Client(follow_redirects=False)):
         options = cloud.settings.sdk_options()
         options["request_timeout"] = config["ready_timeout"]
-        if config.get("diagnostic") == "wave_burst":
+        if hasattr(job, "wave_barrier"):
             job.check_cancel()
             job.wave_barrier.wait(timeout=min(30, config["ready_timeout"]))
             row["barrier_release_at"] = datetime.now().astimezone().isoformat(timespec="microseconds")
@@ -642,11 +658,14 @@ def tti_round(job, cloud, config, number):
                 start = time.perf_counter()
                 deadline = start + config["ready_timeout"]
                 trace_event(row, phase, "start")
+                row["create_request_started_at"] = now()
+                row["create_started_monotonic"] = start
                 if config.get("diagnostic") == "wave_burst": row["create_start_at"] = datetime.now().astimezone().isoformat(timespec="microseconds")
                 try:
                     sdk = Sandbox.create(template=config["template_id"], timeout=180, **options)
                 finally:
                     trace_event(row, phase, "end")
+            row["create_response_at"] = now()
             create_end = time.perf_counter()
             if config.get("diagnostic") == "wave_burst": row["create_end_at"] = datetime.now().astimezone().isoformat(timespec="microseconds")
             row["create_ms"] = round((time.perf_counter() - start) * 1000, 2)
@@ -684,11 +703,10 @@ def tti_round(job, cloud, config, number):
                     command_end = time.perf_counter()
                     row["first_command_duration_ms"] = round((command_end-command_start)*1000, 3)
             received = time.perf_counter()
-            if received > deadline:
-                raise TimeoutError("首条命令超过截止时间")
-            if result.exit_code != 0 or result.stdout != marker:
-                raise RuntimeError("首条命令退出码非零或 stdout 与预期不一致")
+            from batch_common import validate_command
+            validate_command(result, marker, received, deadline)
             if config.get("diagnostic") == "wave_burst": row["first_command_status"] = "success"
+            row["command_ready_at"] = now()
             row.update(sandbox_status="success", sandbox_tti_ms=round((received-start)*1000, 2))
             job.check_cancel()
             phase = "health"
@@ -704,7 +722,7 @@ def tti_round(job, cloud, config, number):
                     break
                 try:
                     row["health_attempts"] += 1
-                    response = health_get(cloud.settings.sandbox_url + config["health_path"],
+                    response = getattr(job, "health_get", health_get)(cloud.settings.sandbox_url + config["health_path"],
                                           headers=headers, timeout=min(config.get("health_request_timeout", 5), remaining))
                     received = time.perf_counter()
                     row["last_http_status"] = response.status_code
@@ -716,6 +734,7 @@ def tti_round(job, cloud, config, number):
                         row["tti_ms"] = round((received - start) * 1000, 2)
                         row.update(openclaw_ready_ms=row["tti_ms"], openclaw_ready_status="success")
                         row["status"] = "success"
+                        row["application_ready_at"] = now()
                         break
                     category = ("deadline_exceeded" if received > deadline else
                                 "gateway_http" if response.status_code in (502, 503, 504) else
@@ -756,26 +775,51 @@ def tti_round(job, cloud, config, number):
                     trace_failure(job, row, "verify_build", exc)
                     row["status"] = "failed"
                     row["error"] += job.session.clean(str(exc))[:1500]
-                try:
-                    sdk.kill(request_timeout=15)
-                except Exception as exc:
-                    trace_failure(job, row, "cleanup", exc)
-                    row["cleanup_error"] = job.session.clean(str(exc))[:1500]
-                    remember_sandbox(job.session, sdk, config["template_id"], config["build_id"], cloud.settings)
+                row["measurement_finished_monotonic"] = time.perf_counter()
+                if hasattr(job, "deferred_cleanup"):
+                    with job.lock: job.deferred_cleanup[number] = sdk
+                else:
+                    cleanup_sync(job, cloud, config, row, sdk)
+            elif row.get("create_request_started_at"):
+                row["resource_state"] = "UNKNOWN_RESOURCE_STATE"
+                row["measurement_finished_monotonic"] = time.perf_counter()
+
     return job.session.clean(finalize_facts(row))
 
 
+def cleanup_sync(job, cloud, config, row, sdk):
+    row.update(cleanup_started_at=now(), cleanup_started_monotonic=time.perf_counter())
+    try:
+        sdk.kill(request_timeout=15)
+        row["resource_state"] = "DESTROYED"
+    except Exception as exc:
+        trace_failure(job, row, "cleanup", exc)
+        row.update(cleanup_error=job.session.clean(str(exc))[:1500], resource_state="CLEANUP_FAILED")
+        remember_sandbox(job.session, sdk, config["template_id"], config["build_id"], cloud.settings)
+    finally:
+        row.update(cleanup_finished_at=now(), cleanup_finished_monotonic=time.perf_counter())
+
+
 def work_tti(job, cloud, config):
-    """串行或限流并行创建实例；每个 worker 独立计时、探测、finally 清理。"""
+    """固定批次：统一准备、创建前屏障、独立测量、整批测量后清理。"""
+    job.prepared_target = cloud.chosen_build(config["template_id"], config["build_id"])
+    template=job.prepared_target
+    job.result["environment"]={"template_name":", ".join(template.get("names") or []),"cpu":template.get("cpuCount"),"memory_mb":template.get("memoryMB"),
+        "api_url":cloud.settings.api_url,"sandbox_url":cloud.settings.sandbox_url,
+        "versions":{name:importlib.metadata.version(name) for name in ("e2b","agentsphere-e2b-patch","httpx","connectrpc","pyqwest")}}
+    if config.get("execution_engine") == "async_io":
+        from batch_async import run
+        return asyncio.run(run(job,cloud,config))
     mode = config.get("mode", "serial")
     workers = config.get("concurrency", 1) if mode == "parallel" else 1
-    job.log(f"执行模式：{'并行' if mode == 'parallel' else '串行'}；总共沙箱数 {config['runs']}；最大同时运行 {workers} 个沙箱")
+    job.log(f"执行模式：{'并行' if mode == 'parallel' else '串行'}；总轮数 {config['runs']}；最大同时运行 {workers} 个沙箱")
     job.log("当前计时：Sandbox.create 开始 → 首条命令正确返回（Sandbox TTI）；另记 HTTP 200 且 JSON ok=true（OpenClaw Ready）")
     job.log("尚未实现 WebSocket 认证和设备配对 TTI；不含模板构建、销毁或模型首字延迟")
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / f"tti_{job.id}.csv"
     batch_start = time.perf_counter()
     cleanup_failed = False
+    application_client = None
     if config.get("diagnostic") in ("parallel_delay", "serial_create"):
         job.diagnostic_barrier = threading.Barrier(config["runs"])
         if config["diagnostic"] == "serial_create":
@@ -825,69 +869,82 @@ def work_tti(job, cloud, config):
             writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
             writer.writeheader()
             stream.flush()
-            if config.get("diagnostic") == "wave_burst":
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tti-wave") as pool:
-                    for wave in range(1, config["wave_count"] + 1):
-                        job.check_cancel()
-                        job.wave_barrier = threading.Barrier(workers)
-                        wave_at = datetime.now().astimezone().isoformat(timespec="microseconds")
-                        pending = {pool.submit(run_one, (wave-1)*workers+pos): pos for pos in range(1, workers+1)}
-                        while pending:
-                            if job.cancel.is_set(): job.wave_barrier.abort()
-                            done, _ = wait(tuple(pending), timeout=.05, return_when=FIRST_COMPLETED)
-                            for future in done:
-                                pos = pending.pop(future)
-                                row = future.result()
-                                row.update(wave_id=wave, wave_position=pos, wave_start_at=wave_at,
-                                           experiment="wave_burst", diagnostic_health_status="not_tested")
-                                if record(writer, stream, row):
-                                    cleanup_failed = True
-                                    job.cancel.set()
-                                    job.wave_barrier.abort()
-                        if cleanup_failed or job.cancel.is_set(): break
-            elif workers == 1:
-                for number in range(1, config["runs"] + 1):
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tti-batch") as pool:
+                for offset in range(0, config["runs"], workers):
                     job.check_cancel()
-                    job.log(f"开始第 {number}/{config['runs']} 轮")
-                    row = run_one(number)
-                    if record(writer, stream, row):
-                        cleanup_failed = True
-                        break
-                    if row["status"] == "cancelled":
-                        raise Cancelled()
-            else:
-                # 始终最多 workers 个在途任务；已提交的任务清理完成后才返回。
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tti-sandbox") as pool:
-                    pending = {}
-                    next_number = 1
-                    def refill():
-                        nonlocal next_number
-                        while not job.cancel.is_set() and not cleanup_failed and len(pending) < workers and next_number <= config["runs"]:
-                            future = pool.submit(run_one, next_number)
-                            pending[future] = next_number
-                            next_number += 1
-                    refill()
+                    size = min(workers, config["runs"]-offset)
+                    batch_id = offset // workers + 1
+                    job.deferred_cleanup = {}
+                    batch_clock = {"batch_started_monotonic": time.perf_counter()}
+                    job.wave_barrier = threading.Barrier(size, action=lambda: batch_clock.update(barrier_released_monotonic=time.perf_counter()))
+                    if hasattr(job, "diagnostic_barrier"):
+                        job.diagnostic_barrier = threading.Barrier(size)
+                    if config.get("connection_strategy") in ("health_job_pool", "health_per_batch"):
+                        if application_client is None:
+                            application_client = ApplicationHTTP(workers)
+                        job.health_get = application_client.get
+                    scheduled = now()
+                    started = time.perf_counter()
+                    pending = {pool.submit(run_one, offset+pos): pos for pos in range(1,size+1)}
+                    batch_rows = []
                     while pending:
-                        done, _ = wait(tuple(pending), timeout=.2, return_when=FIRST_COMPLETED)
+                        if job.cancel.is_set(): job.wave_barrier.abort()
+                        done, _ = wait(tuple(pending), timeout=.05, return_when=FIRST_COMPLETED)
                         for future in done:
-                            number = pending.pop(future)
-                            # run_one 已隔离绝大部分异常，仍防御 worker 意外退出。
-                            try:
-                                row = future.result()
-                            except Exception as exc:
-                                row = dict.fromkeys(CSV_FIELDS, "")
-                                row.update(round=number, started_at=now(), template_id=config["template_id"],
-                                           build_id=config["build_id"], status="failed", error=job.session.clean(str(exc))[:1500])
-                            if record(writer, stream, row):
-                                cleanup_failed = True
-                                job.cancel.set()  # 已经在途的 worker 收到取消信号并执行 finally 清理
-                        refill()
+                            pos = pending.pop(future)
+                            row = future.result()
+                            if not row.get("measurement_finished_monotonic"):row["measurement_finished_monotonic"]=time.perf_counter()
+                            row.update(round_id=batch_id,sandbox_index=pos,execution_engine="thread_pool",
+                                       connection_strategy=config.get("connection_strategy", "sdk_managed"),scheduled_at=scheduled)
+                            if config.get("diagnostic") == "wave_burst":
+                                row.update(wave_id=batch_id,wave_position=pos,wave_start_at=scheduled,
+                                           experiment="wave_burst",diagnostic_health_status="not_tested")
+                            batch_rows.append(row)
+                    # Every measurement has settled before any normal destruction starts.
+                    batch_clock["measurements_finished_monotonic"] = time.perf_counter()
+                    batch_clock["cleanup_started_monotonic"] = time.perf_counter()
+                    for row in batch_rows:
+                        sdk = job.deferred_cleanup.pop(row["round"], None)
+                        if sdk is not None: cleanup_sync(job, cloud, config, row, sdk)
+                        if row.get("cleanup_error"): cleanup_failed = True; job.cancel.set()
+                    batch_clock["cleanup_finished_monotonic"] = time.perf_counter()
+                    starts=[datetime.fromisoformat(r["create_request_started_at"]).timestamp() for r in batch_rows if r.get("create_request_started_at")]
+                    stats=statistics_for(batch_rows)
+                    details=dict(round_id=batch_id,planned_concurrency=size,actual_requests=len(starts),
+                                 success=stats["success"],failed=stats["failed_count"],timeouts=stats["timeout_count"],
+                                 request_start_skew_ms=(max(starts)-min(starts))*1000 if starts else None,
+                                 batch_duration_ms=(time.perf_counter()-started)*1000,p99=stats["p99"],
+                                 cleanup_failures=stats["cleanup_failures"])
+                    cleanup_starts=[datetime.fromisoformat(r["cleanup_started_at"]).timestamp() for r in batch_rows if r.get("cleanup_started_at")]
+                    cleanup_ends=[datetime.fromisoformat(r["cleanup_finished_at"]).timestamp() for r in batch_rows if r.get("cleanup_finished_at")]
+                    details["cleanup_span_ms"]=(max(cleanup_ends)-min(cleanup_starts))*1000 if cleanup_starts and cleanup_ends else None
+                    details["client_thread_count"]=threading.active_count()
+                    details["pool_wait_ms"]="unavailable"
+                    from batch_common import finish_batch
+                    finish_batch(job, details, batch_rows, batch_clock)
+                    for row in batch_rows:
+                        row["batch_metrics"]=json.dumps(details)
+                        record(writer,stream,row)
+                    if config.get("connection_strategy") == "health_per_batch" and application_client is not None:
+                        application_client.close(); application_client = None
+                    if cleanup_failed or job.cancel.is_set():break
+                    if offset+size < config["runs"]:
+                        interval_end=time.perf_counter()+config.get("batch_interval_seconds",0)
+                        while time.perf_counter()<interval_end:
+                            if job.cancel.wait(max(0,interval_end-time.perf_counter())):break
         if cleanup_failed:
             raise RuntimeError("实例清理失败，已停止提交新沙箱；请在“沙箱管理”中重试销毁")
         job.check_cancel()
         if any(r["status"] != "success" for r in job.rows):
             raise RuntimeError("部分轮次失败；失败记录已保留在结果与报告中")
     finally:
+        # Emergency path for unexpected coordinator failures; normal batches emptied this map.
+        for number,sdk in list(getattr(job,"deferred_cleanup",{}).items()):
+            emergency=dict.fromkeys(CSV_FIELDS, "");emergency.update(round=number,sandbox_id=sdk.sandbox_id)
+            try:cleanup_sync(job,cloud,config,emergency,sdk)
+            finally:job.result.setdefault("emergency_cleanup",[]).append(job.session.clean(emergency))
+        if application_client is not None: application_client.close()
+        if hasattr(job, "health_get"): del job.health_get
         with job.lock:
             job.result["batch_elapsed_ms"] = round((time.perf_counter() - batch_start) * 1000, 2)
 
@@ -899,7 +956,7 @@ def validate_target(config):
 
 
 def prepare_job(session, kind, body):
-    if kind != "swr_upload" and session.settings is None:
+    if session.settings is None:
         raise ValueError("请先连接 AgentSphere")
     if kind in ("build", "start_build"):
         config = build_config(body, session.settings)
@@ -911,27 +968,52 @@ def prepare_job(session, kind, body):
     elif kind in ("sandbox", "tti"):
         config = validate_target(dict(body))
         if kind == "sandbox":
-            config["timeout"] = integer(body.get("timeout", 1800), "实例存活秒数", 60, 86400)
+            mode = body.get("lifecycle_mode", "timed")
+            if mode not in ("continuous", "timed"):
+                raise ValueError("生命周期模式仅支持 continuous 或 timed；不支持永久存活")
+            config["lifecycle_mode"] = mode
+            if mode == "continuous":
+                if "timeout" in body:
+                    raise ValueError("持续运行模式不能另传 timeout；固定申请 86400 秒，无自动续期")
+                config["timeout"] = 86400
+            else:
+                config["timeout"] = integer(body.get("timeout", 1800), "实例存活秒数", 60, 1296000)
         else:
-            config["runs"] = integer(body.get("runs", 3), "总共沙箱数", 1, 100)
+            config["runs"] = integer(body.get("runs", 3), "测试轮数", 1, 100)
             mode = str(body.get("mode", "serial"))
             if mode not in ("serial", "parallel"):
                 raise ValueError("测试模式仅支持 serial 或 parallel")
             config["mode"] = mode
-            config["concurrency"] = (integer(body.get("concurrency", 3), "并行沙箱数", 1, 10)
+            config["concurrency"] = (integer(body.get("concurrency", 3), "并行沙箱数", 1, 50)
                                      if mode == "parallel" else 1)
+            if "rounds" in body:
+                config["rounds"] = integer(body["rounds"], "执行轮数", 1, 100)
+                config["runs"] = integer(config["rounds"] * config["concurrency"], "总台数", 1, 100)
+            interval = body.get("batch_interval_seconds", 2 if "rounds" in body else 0)
+            if isinstance(interval, bool) or not isinstance(interval, (int,float)) or not math.isfinite(interval) or not 0 <= interval <= 3600:
+                raise ValueError("批次间隔须为0–3600秒")
+            config["batch_interval_seconds"] = float(interval)
             if mode == "parallel" and config["concurrency"] > config["runs"]:
-                raise ValueError("并行沙箱数不能超过总共沙箱数")
+                raise ValueError("并行沙箱数不能超过总台数")
             config["diagnostic"] = str(body.get("diagnostic", "none"))
             if config["diagnostic"] not in ("none", "parallel_delay", "serial_create", "wave_burst"):
                 raise ValueError("未知诊断模式")
+            if not isinstance(body.get("tail_diagnostics",False),bool):raise ValueError("tail_diagnostics 必须为布尔值")
+            config["tail_diagnostics"]=body.get("tail_diagnostics",False)
+            config["execution_engine"] = body.get("execution_engine", "thread_pool")
+            if config["execution_engine"] not in ("thread_pool", "async_io"):
+                raise ValueError("未知执行引擎")
+            if config["tail_diagnostics"] and config["execution_engine"]!="async_io":raise ValueError("事件循环诊断仅支持 Async I/O")
+            config["connection_strategy"] = body.get("connection_strategy", "health_job_pool")
+            allowed = ("health_job_pool","health_per_batch") if config["execution_engine"]=="async_io" else ("health_job_pool","health_per_batch", "sdk_managed")
+            if config["connection_strategy"] not in allowed:raise ValueError("当前引擎不支持该连接策略；SDK池始终由SDK管理")
             config["diagnostic_delay"] = positive(body.get("diagnostic_delay", 1), "诊断延迟", .01, 10)
             if config["diagnostic"] in ("parallel_delay", "serial_create") and (mode != "parallel" or config["runs"] != config["concurrency"]):
-                raise ValueError("诊断要求并行模式且总共沙箱数等于并行沙箱数（建议 2 或 3）")
+                raise ValueError("诊断要求并行模式且轮数等于并发数（建议 2 或 3）")
             if config["diagnostic"] == "wave_burst":
                 config["wave_count"] = integer(body.get("wave_count", 3), "波次数", 1, 100)
                 if mode != "parallel" or config["runs"] != config["wave_count"] * config["concurrency"]:
-                    raise ValueError("分波诊断要求并行模式，且总共沙箱数 = 波次数 × 每波并行沙箱数（总数最多 100）")
+                    raise ValueError("分波诊断要求并行模式，且总台数 = 波次数 × 并行沙箱数（最多 100）")
                 if not isinstance(body.get("recovery_enabled", True), bool):
                     raise ValueError("恢复探测开关必须为布尔值")
                 config["recovery_enabled"] = body.get("recovery_enabled", True)
@@ -946,8 +1028,6 @@ def prepare_job(session, kind, body):
             config["health_path"] = path
     elif kind == "connect_sandbox":
         config = {"sandbox_id": identifier(body.get("sandbox_id"))}
-    elif kind == "swr_upload":
-        config = upload_config(body)
     else:
         raise ValueError("未知任务类型")
     job = Job(session, kind, config)
@@ -972,9 +1052,6 @@ def execute_job(job, settings, config):
             work_sandbox(job, cloud, config)
         elif job.kind == "tti":
             work_tti(job, cloud, config)
-        elif job.kind == "swr_upload":
-            push_image(config["source"], config["target"], job.log)
-            job.result["image"] = config["target"]
         job.status = "succeeded"
         job.completed = job.total
     except Cancelled:
@@ -1066,10 +1143,14 @@ def report_markdown(job):
         f"| 有效目标 Sandbox TTI 成功率 | {fmt(stats['success_rate'])}% |",
         f"| OpenClaw Ready 成功率 | {fmt(stats['openclaw_ready_success_rate'])}% |",
         f"| 完整轮次成功率（含清理） | {fmt(stats['round_success_rate'])}% |", f"| 平均 Sandbox TTI / ms | {fmt(stats['mean'])} |",
+        f"| P99 / ms | {fmt(stats['p99'])} |",
+        f"| P99 样本提示 | {'有效样本少于100，尾部稳定性有限' if stats['p99_limited_samples'] else 'nearest-rank'} |",
+        f"| 失败 / 超时记录数 | {stats['failed_count']} / {stats['timeout_count']} |",
         f"| P50 / ms | {fmt(stats['p50'])} |",
         f"| P95 / ms | {stats['p95'] if stats['p95'] is not None else '不提供：成功样本少于 20'} |",
         f"| 最小 / 最大 Sandbox TTI / ms | {fmt(stats['min'])} / {fmt(stats['max'])} |",
         f"| 清理失败轮数 | {stats['cleanup_failures']} |", "",
+        "## 批次记录", "", json.dumps(data["result"].get("batches", []), ensure_ascii=False), "",
         "## 逐轮结果", "", "| 轮次 | 状态 | 创建 / ms | Sandbox TTI / ms | 沙箱 ID |", "| --- | --- | --- | --- | --- |"]
     for row in data["rows"]:
         lines.append(f"| {row['round']} | {row['status']} | {row['create_ms']} | {row.get('sandbox_tti_ms', '')} | {row['sandbox_id']} |")
@@ -1121,9 +1202,9 @@ def report_html(job):
     errors = "".join(f'<li>第 {r["round"]} 轮 · {label}：{e(r[fieldname])}</li>' for r in rows for fieldname, label in (("error", "测试"), ("cleanup_error", "清理")) if r[fieldname])
     stats_cards = "".join(f'<article><small>{label}</small><strong>{e(value)}</strong></article>' for label, value in (
         ("成功 / 已记录", f'{stats["success"]} / {stats["attempted"]}'), ("平均 Sandbox TTI / ms", stats["mean"]),
-        ("P50 / ms", stats["p50"]), ("P95 / ms", stats["p95"])))
+        ("P50 / ms", stats["p50"]), ("P95 / ms", stats["p95"]), ("P99 / ms", stats["p99"] if stats["p99"] is not None else "N/A")))
     return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenClaw 测试报告</title>
-<style>body{{max-width:1040px;margin:52px auto;padding:0 28px;color:#213d30;font:14px/1.8 system-ui;background:#fff}}.eyebrow{{font-size:10px;letter-spacing:2px;color:#819a74}}h1{{font-size:32px;line-height:1.3;margin:12px 0}}h2{{font-size:19px;margin:30px 0 15px}}.sub{{color:#8d9d83;font-size:12px}}.line{{height:3px;background:#168564;margin:28px 0}}.stats{{display:grid;grid-template-columns:repeat(4,1fr);gap:15px}}article{{background:#f1f6ec;border:1px solid #dde8d4;border-radius:9px;padding:19px}}article small{{font-size:11px;color:#849a74}}article strong{{display:block;font-size:25px;font-weight:550}}table{{width:100%;border-collapse:collapse;font-size:12px}}td,th{{padding:12px;text-align:left;border-bottom:1px solid #e1e9d8;overflow-wrap:anywhere}}th{{background:#f2f6ec;color:#839a73;font-weight:500}}.id{{font-size:10px;font-family:monospace}}.context td:first-child{{width:150px;color:#879d76}}.bar{{display:flex;align-items:center;gap:12px;font-size:11px;margin:11px 0}}.bar span{{width:30px}}.bar>div{{flex:1;background:#f1f5eb;border-radius:4px;overflow:hidden}}.bar i{{display:block;height:19px;min-width:1px;background:#228760;border-radius:4px}}.bar b{{width:100px;font-size:10px;font-weight:500}}.note{{background:#f5f8f0;border-left:3px solid #81a66c;padding:14px 18px;font-size:12px;color:#7b916b}}li{{margin:7px 0;overflow-wrap:anywhere}}footer{{font-size:10px;color:#a1b094;border-top:1px solid #e1e9d8;margin-top:30px;padding-top:15px}}@media print{{body{{margin:10px;max-width:none}}article,table,.note{{break-inside:avoid}}}}@media(max-width:650px){{body{{padding:0 17px;margin:30px auto}}.stats{{grid-template-columns:1fr 1fr}}.id{{font-size:8px}}td,th{{padding:8px}}h1{{font-size:26px}}}}</style></head><body>
+<style>body{{max-width:1040px;margin:52px auto;padding:0 28px;color:#213d30;font:14px/1.8 system-ui;background:#fff}}.eyebrow{{font-size:10px;letter-spacing:2px;color:#819a74}}h1{{font-size:32px;line-height:1.3;margin:12px 0}}h2{{font-size:19px;margin:30px 0 15px}}.sub{{color:#8d9d83;font-size:12px}}.line{{height:3px;background:#168564;margin:28px 0}}.stats{{display:grid;grid-template-columns:repeat(5,1fr);gap:15px}}article{{background:#f1f6ec;border:1px solid #dde8d4;border-radius:9px;padding:19px}}article small{{font-size:11px;color:#849a74}}article strong{{display:block;font-size:25px;font-weight:550}}table{{width:100%;border-collapse:collapse;font-size:12px}}td,th{{padding:12px;text-align:left;border-bottom:1px solid #e1e9d8;overflow-wrap:anywhere}}th{{background:#f2f6ec;color:#839a73;font-weight:500}}.id{{font-size:10px;font-family:monospace}}.context td:first-child{{width:150px;color:#879d76}}.bar{{display:flex;align-items:center;gap:12px;font-size:11px;margin:11px 0}}.bar span{{width:30px}}.bar>div{{flex:1;background:#f1f5eb;border-radius:4px;overflow:hidden}}.bar i{{display:block;height:19px;min-width:1px;background:#228760;border-radius:4px}}.bar b{{width:100px;font-size:10px;font-weight:500}}.note{{background:#f5f8f0;border-left:3px solid #81a66c;padding:14px 18px;font-size:12px;color:#7b916b}}li{{margin:7px 0;overflow-wrap:anywhere}}footer{{font-size:10px;color:#a1b094;border-top:1px solid #e1e9d8;margin-top:30px;padding-top:15px}}@media print{{body{{margin:10px;max-width:none}}article,table,.note{{break-inside:avoid}}}}@media(max-width:650px){{body{{padding:0 17px;margin:30px auto}}.stats{{grid-template-columns:1fr 1fr}}.id{{font-size:8px}}td,th{{padding:8px}}h1{{font-size:26px}}}}</style></head><body>
 <div class="eyebrow">AGENTSPHERE LAB / TEST REPORT</div><h1>OpenClaw 沙箱 TTI 测试报告</h1><p class="sub">{e(data["started_at"])} — {e(data["finished_at"] or "进行中")} · 状态 {e(data["status"])}</p><div class="line"></div>
 <div class="stats">{stats_cards}</div><p class="sub">模式：{e('并行' if cfg.get('mode') == 'parallel' else '串行')}（最大同时运行 {e(cfg.get('concurrency', 1))} 个） · 批次总耗时 {e(data['result'].get('batch_elapsed_ms'))} ms（包含清理） · 成功率 {e(stats["success_rate"])}% · 请求 {e(cfg.get("runs"))} 轮 · 清理失败 {stats["cleanup_failures"]} 轮。成功样本少于 20 时不提供 P95。</p>
 <h2>测量口径</h2><div class="note">核心 Sandbox TTI：创建至首条命令正确返回；OpenClaw Ready Time：同一起点至 HTTP 200 且 JSON ok=true。历史 tti_ms 保留应用语义。包含 SDK、客户端网络、网关认证和轮询；不含模板构建、初始化客户端、额外快照核对、销毁、浏览器配对和模型首字延迟。设备配对 + WebSocket Interactive TTI 尚未实现，不能将本次结果冒充 Interactive TTI。每轮新建实例，不保证冷启动。</div>
@@ -1140,5 +1221,9 @@ def report_csv(job):
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
     writer.writeheader()
-    writer.writerows(job.public()["rows"])
+    data=job.public()
+    for row in data["rows"]:
+        row.update(overall_p99_ms=data["stats"]["p99"] if data["stats"]["p99"] is not None else "N/A",
+                   p99_algorithm="nearest-rank",p99_valid_samples=data["stats"]["success"])
+        writer.writerow(row)
     return "\ufeff" + stream.getvalue()

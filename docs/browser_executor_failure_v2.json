@@ -1,0 +1,12 @@
+{
+  "cua_error": "node_repl kernel exited unexpectedly",
+  "diagnostics": {
+    "kernel_pid": 14096,
+    "kernel_status": "exited(code=1)",
+    "kernel_stderr_tail": "windows sandbox failed: CreateProcessWithLogonW failed: 1920",
+    "reason": "stdout_eof",
+    "stream_error": null
+  },
+  "node_repl_retry": "trusted Node process exited unexpectedly; kernel reset, rerun your request",
+  "fallback": "Installed Chrome headless / CDP succeeded; no system security or permission changes"
+}

@@ -670,9 +670,10 @@ class HTTPTests(unittest.TestCase):
             def is_running(self,**kwargs):return True
             def kill(self,**kwargs):self.killed+=1
         class HTTP:
-            def __init__(self,**kwargs):pass
+            def __init__(self,*args,**kwargs):pass
             def __enter__(self):return self
             def __exit__(self,*args):pass
+            def close(self):pass
             def get(self,url,headers,timeout):
                 http_calls.append(headers['E2b-Sandbox-Id'])
                 return httpx.Response(200,json={"ok":True})
@@ -700,7 +701,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"command","command":"id"}).json()['stdout'],'remote: id')
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"gateway_token"}).json()['gateway_token'],'integration-app-token')
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"pair","request_id":OLD}).json()['exit_code'],0)
-            with patch.object(core.httpx,'Client',HTTP), patch.object(core, 'health_get', side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
+            with patch.object(core.httpx,'Client',HTTP),patch.object(core,'ApplicationHTTP',HTTP), patch.object(core, 'health_get', side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
                 result=self.post('/api/jobs',{"kind":"tti","config":tti_config()})
                 measured=wait_for_job(result.json()['job']['id'])
             self.assertEqual(measured['status'],'succeeded',measured.get('error'))

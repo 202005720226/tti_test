@@ -46,8 +46,8 @@ def main():
     mode.add_argument("--check", action="store_true", help="只检查环境，不安装依赖、不访问云端")
     parser.add_argument("--port", type=int, default=8765, help="本地网页端口")
     args = parser.parse_args()
-    if sys.version_info < (3, 11):
-        raise SystemExit("固定依赖需要 Python 3.11 或以上，建议使用已验证的 Python 3.11。")
+    if sys.version_info < (3, 10):
+        raise SystemExit("需要 Python 3.10 或以上；推荐使用 Python 3.11。")
     if not 1 <= args.port <= 65535:
         raise SystemExit("端口应为 1～65535。")
     os.chdir(ROOT)

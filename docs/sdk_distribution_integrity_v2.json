@@ -1,0 +1,27 @@
+{
+  "e2b": {
+    "version": "2.42.0",
+    "record_files_checked": 252,
+    "mismatches": []
+  },
+  "agentsphere-e2b-patch": {
+    "version": "0.2.0",
+    "record_files_checked": 9,
+    "mismatches": []
+  },
+  "connectrpc": {
+    "version": "0.11.1",
+    "record_files_checked": 44,
+    "mismatches": []
+  },
+  "httpx": {
+    "version": "0.28.1",
+    "record_files_checked": 31,
+    "mismatches": []
+  },
+  "pyqwest": {
+    "version": "0.9.0",
+    "record_files_checked": 24,
+    "mismatches": []
+  }
+}

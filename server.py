@@ -14,8 +14,6 @@ from core import (DEFAULTS, Cloud, Job, Session, Settings, execute_job, headers_
                   report_markdown, sandbox_public, template_summary)
 import httpx
 
-from swr_upload import local_images, login_to_swr
-
 STATIC = Path(__file__).resolve().parent / "static"
 
 
@@ -124,8 +122,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(204, b"", "image/x-icon")
             if path == "/api/bootstrap":
                 return self.send(200, {"csrf": self.session.csrf, "defaults": DEFAULTS, "connection": self.session.public()})
-            if path == "/api/docker/images":
-                return self.send(200, {"images": local_images()})
             if path == "/api/state":
                 with self.session.lock:
                     job_objects = list(self.session.jobs.values())
@@ -179,9 +175,6 @@ class Handler(BaseHTTPRequestHandler):
             self.setup_request(mutate=True)
             body = self.body()
             path = urlsplit(self.path).path
-            if path == "/api/docker/swr-login":
-                registry = login_to_swr(body.get("command"), str(body.get("registry", "")).strip())
-                return self.send(200, {"registry": registry})
             if path == "/api/connect":
                 if any(j.status in ("queued", "running", "cancelling") for j in self.session.jobs.values()):
                     raise ValueError("请等待当前任务结束后再切换连接")
@@ -230,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     row["state"] = "unknown"
                     raise
+                row["end_at"] = data.get("endAt")
                 row["state"] = str(data.get("state") or data.get("detailedState") or "unknown").lower()
                 if row.get("warning"):
                     # 管理面写 running 不一定代表 envd 可达；只在探测和快照核对通过后清除提示。

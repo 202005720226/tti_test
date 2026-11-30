@@ -17,9 +17,8 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-# Offline fixture IDs. Cloud runs require the caller's explicit target.
-TEMPLATE = '00000000-0000-4000-8000-000000000001'
-BUILD = '00000000-0000-4000-8000-000000000002'
+TEMPLATE = '95ccf180-4a32-4846-b171-f69dc3fb5814'
+BUILD = '5fa4b169-f3a5-4c04-a3e5-14c6f0a0a94a'
 ROOT = Path(__file__).resolve().parents[1]
 
 def now(): return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='microseconds')
@@ -86,10 +85,9 @@ def validate_delay(value):
     return value
 
 
-def round_once(number, sdk_class, options, verify, retention=None, post_create_delay_ms=0, *,
-               template_id=TEMPLATE, build_id=BUILD):
+def round_once(number, sdk_class, options, verify, retention=None, post_create_delay_ms=0):
     validate_delay(post_create_delay_ms)
-    r=dict(round=number,template_id=template_id,target_build_id=build_id,sandbox_id='',actual_build_id='',target_build_valid=False,
+    r=dict(round=number,template_id=TEMPLATE,target_build_id=BUILD,sandbox_id='',actual_build_id='',target_build_valid=False,
            post_create_delay_ms=post_create_delay_ms,post_create_delay_actual_ms=None,experiment_type='diagnostic' if post_create_delay_ms else 'independent_probe',
            create_success=False,first_command_success=False,cleanup_success=None,resource_state='not_created',exit_code=None,stdout_match=None,
            total_tti_ms=None,create_to_command_ms=None,create_duration_ms=None,command_duration_ms=None,errors=[],stop_dispatch=False)
@@ -99,7 +97,7 @@ def round_once(number, sdk_class, options, verify, retention=None, post_create_d
         r[stage+'_'+side+'_at']=now();r[stage+'_'+side+'_monotonic']=time.perf_counter_ns()
     try:
         edge('create','start')
-        try: sdk=sdk_class.create(template=template_id,timeout=180,**options)
+        try: sdk=sdk_class.create(template=TEMPLATE,timeout=180,**options)
         finally: edge('create','end')
         r['create_success']=True
         r['post_create_delay_actual_ms']=0.0
@@ -145,7 +143,7 @@ def round_once(number, sdk_class, options, verify, retention=None, post_create_d
                     r['observed_created_at']=detail.get('startedAt') or 'unavailable'
                     r['observed_cloud_state']=detail.get('state','unavailable')
                     r['state_checked_at']=now()
-                r['target_build_valid']=r['actual_build_id']==build_id
+                r['target_build_valid']=r['actual_build_id']==BUILD
                 if not r['target_build_valid']:raise RuntimeError('Actual build mismatch')
             except Exception as exc:r['errors'].append(error(exc,'verify_build',secrets));r['stop_dispatch']=True
             finally:
@@ -161,8 +159,7 @@ def round_once(number, sdk_class, options, verify, retention=None, post_create_d
         if 'command_end_monotonic' in r:r['command_duration_ms']=(r['command_end_monotonic']-r['command_start_monotonic'])/1e6
     return r
 
-def dynamic(runs, concurrency, sdk_class, options, verify, record=lambda r:None, retention=None,
-            post_create_delay_ms=0, *, template_id=TEMPLATE, build_id=BUILD):
+def dynamic(runs, concurrency, sdk_class, options, verify, record=lambda r:None, retention=None, post_create_delay_ms=0):
     validate_delay(post_create_delay_ms)
     rows=[];next_round=1;stop=False
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -170,10 +167,7 @@ def dynamic(runs, concurrency, sdk_class, options, verify, record=lambda r:None,
         def refill():
             nonlocal next_round
             while not stop and next_round<=runs and len(pending)<concurrency:
-                future = pool.submit(round_once, next_round, sdk_class, options, verify, retention,
-                                     post_create_delay_ms, template_id=template_id, build_id=build_id)
-                pending[future] = next_round
-                next_round += 1
+                pending[pool.submit(round_once,next_round,sdk_class,options,verify,retention,post_create_delay_ms)]=next_round;next_round+=1
         refill()
         try:
             while pending:
@@ -225,22 +219,14 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--concurrency',type=int,default=4);p.add_argument('--runs',type=int,default=4);p.add_argument('--execute-cloud',action='store_true');p.add_argument('--confirmed-idle-quota-cost',action='store_true')
     p.add_argument('--retain-failed',action='store_true');p.add_argument('--cleanup-experiment');p.add_argument('--sandbox-id',action='append',default=[])
     p.add_argument('--post-create-delay-ms',type=int,default=0,help='Per-worker diagnostic delay, integer 0..60000 ms; 0 skips sleep')
-    p.add_argument('--template-id', type=uuid.UUID, help="Cloud template ID")
-    p.add_argument('--build-id', type=uuid.UUID, help="Template's current Ready build ID")
     a=p.parse_args(argv)
     try:validate_delay(a.post_create_delay_ms)
     except ValueError as exc:p.error(str(exc))
     if a.cleanup_experiment and not a.execute_cloud:p.error('Cleanup requires --execute-cloud')
     if not 1<=a.concurrency<=10 or not 1<=a.runs<=20 or a.concurrency>a.runs:p.error('Require 1 <= concurrency <= 10, concurrency <= runs <= 20')
-    template_id, build_id = TEMPLATE, BUILD
-    target = {"name": "offline-simulation", "cpuCount": 2, "memoryMB": 8192}
     options={};verify=lambda sid:BUILD;sdk_class=FakeSDK
     if a.execute_cloud:
-        if (a.concurrency,a.runs) not in ((4,4),(10,20)):p.error('Supported cloud groups are 4x4 and 10x20')
-        if not a.cleanup_experiment:
-            if not a.template_id or not a.build_id:
-                p.error('Cloud runs require --template-id and --build-id')
-            template_id, build_id = str(a.template_id), str(a.build_id)
+        if (a.concurrency,a.runs) not in ((4,4),(10,20)):p.error('Authorized cloud groups are only 4x4 and 10x20')
         if not a.confirmed_idle_quota_cost:p.error('Confirm no active tests, available quota and accepted costs explicitly')
         import agentsphere_e2b_patch
         from e2b import Sandbox
@@ -274,11 +260,11 @@ def main(argv=None):
         cursor=None;seen=set();target=None
         while True:
             data,cursor=get('/v2/templates',dict(limit=100,**({'nextToken':cursor} if cursor else {})))
-            target=next((r for r in data if r.get('templateID')==template_id),None)
+            target=next((r for r in data if r.get('templateID')==TEMPLATE),None)
             if target or not cursor:break
             if cursor in seen:raise RuntimeError('Repeated pagination cursor')
             seen.add(cursor)
-        if not target or target.get('buildID')!=build_id or target.get('buildStatus')!='ready' or target.get('cpuCount')!=2 or target.get('memoryMB')!=8192:raise RuntimeError('Cannot confirm requested Ready build and specification')
+        if not target or target.get('buildID')!=BUILD or target.get('buildStatus')!='ready' or target.get('cpuCount')!=2 or target.get('memoryMB')!=8192:raise RuntimeError('Cannot confirm requested Ready build and specification')
         options=dict(api_key=key,api_url=api,sandbox_url=gateway,request_timeout=60);sdk_class=Sandbox
         def verify(sid):
             detail=get('/sandboxes/'+str(uuid.UUID(sid)))[0]
@@ -287,16 +273,13 @@ def main(argv=None):
     meta=dict(experiment_id=uuid.uuid4().hex,execution='CLOUD' if a.execute_cloud else 'OFFLINE_SIMULATED',mode='dynamic',concurrency=a.concurrency,runs=a.runs,
               experiment_type='diagnostic' if a.post_create_delay_ms else 'independent_probe',post_create_delay_ms=a.post_create_delay_ms,
               retain_failed=a.retain_failed,max_retained=2 if a.retain_failed else 0,retained_timeout_requested_seconds=900 if a.retain_failed else None,
-              template_id=template_id,target_build_id=build_id,vcpu=target.get('cpuCount'),memory_mb=target.get('memoryMB'),template_name=(target.get('names') or [target.get('name')])[0],monotonic_unit='nanoseconds',sandbox_lifetime_seconds=180,python=sys.version,versions={n:importlib.metadata.version(n) for n in ('e2b','agentsphere-e2b-patch','connectrpc','httpx','pyqwest')},
+              template_id=TEMPLATE,target_build_id=BUILD,vcpu=2,memory_mb=8192,template_name='template-openclawtest',monotonic_unit='nanoseconds',sandbox_lifetime_seconds=180,python=sys.version,versions={n:importlib.metadata.version(n) for n in ('e2b','agentsphere-e2b-patch','connectrpc','httpx','pyqwest')},
               source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),api_url=options.get('api_url','not_used'),
               proxy_environment_configured=any(os.environ.get(n) for n in ('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','https_proxy','http_proxy','all_proxy')),sdk_connection_retries=connection_retries,started_at=now(),finished_at=None)
     folder=ROOT/'results'/'isolated_sdk_probe'/meta['experiment_id'];folder.mkdir(parents=True,exist_ok=False)
     rows=[]
     def record(row):rows.append(row);save(folder,meta,rows)
-    try:
-        dynamic(a.runs, a.concurrency, sdk_class, options, verify, record,
-                Retention() if a.retain_failed else None, a.post_create_delay_ms,
-                template_id=template_id, build_id=build_id)
+    try:dynamic(a.runs,a.concurrency,sdk_class,options,verify,record,Retention() if a.retain_failed else None,a.post_create_delay_ms)
     finally:meta['finished_at']=now();save(folder,meta,rows)
     print(json.dumps(dict(directory=str(folder),execution=meta['execution'],summary=meta['summary'])))
     return 1 if any(r['stop_dispatch'] for r in rows) else 0

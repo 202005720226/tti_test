@@ -1,0 +1,768 @@
+{
+  "source": "FAKE_SDK_NOT_CLOUD",
+  "clock": "perf_counter_monotonic_seconds",
+  "configured_batch_interval_seconds": 0.012,
+  "engines": [
+    {
+      "engine": "async_io",
+      "batches": [
+        {
+          "round_id": 1,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "p99": 9.14,
+          "request_start_skew_ms": 0.4018000327050686,
+          "batch_duration_ms": 10.29709994327277,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.1327000791206956,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629843.2198712,
+          "barrier_released_monotonic": 629843.2201074,
+          "measurements_finished_monotonic": 629843.2299522,
+          "cleanup_started_monotonic": 629843.2299527,
+          "cleanup_finished_monotonic": 629843.2300854,
+          "earliest_create_monotonic": 629843.2201137,
+          "latest_create_monotonic": 629843.2205155,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": 629843.2437676
+        },
+        {
+          "round_id": 2,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "p99": 18.3,
+          "request_start_skew_ms": 0.8098999969661236,
+          "batch_duration_ms": 20.12449991889298,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.1599000534042716,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629843.2437676,
+          "barrier_released_monotonic": 629843.2441583,
+          "measurements_finished_monotonic": 629843.2636312,
+          "cleanup_started_monotonic": 629843.2636316,
+          "cleanup_finished_monotonic": 629843.2637915,
+          "earliest_create_monotonic": 629843.2441697,
+          "latest_create_monotonic": 629843.2449796,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": 629843.2908483
+        },
+        {
+          "round_id": 3,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "p99": 16.38,
+          "request_start_skew_ms": 1.062300056219101,
+          "batch_duration_ms": 18.81050004158169,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.09980006143450737,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629843.2908483,
+          "barrier_released_monotonic": 629843.2916055,
+          "measurements_finished_monotonic": 629843.3094811,
+          "cleanup_started_monotonic": 629843.3094816,
+          "cleanup_finished_monotonic": 629843.3095814,
+          "earliest_create_monotonic": 629843.2916426,
+          "latest_create_monotonic": 629843.2927049,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": null
+        }
+      ],
+      "events": [
+        [
+          "create",
+          1,
+          629843.2201468
+        ],
+        [
+          "create",
+          2,
+          629843.2202831
+        ],
+        [
+          "create",
+          3,
+          629843.2203692
+        ],
+        [
+          "create",
+          4,
+          629843.2204531
+        ],
+        [
+          "create",
+          5,
+          629843.2205327
+        ],
+        [
+          "command",
+          2,
+          629843.2283591
+        ],
+        [
+          "health",
+          2,
+          629843.2284618
+        ],
+        [
+          "command",
+          4,
+          629843.2287246
+        ],
+        [
+          "health",
+          4,
+          629843.2287839
+        ],
+        [
+          "command",
+          1,
+          629843.2290265
+        ],
+        [
+          "health",
+          1,
+          629843.2290733
+        ],
+        [
+          "command",
+          3,
+          629843.2293536
+        ],
+        [
+          "health",
+          3,
+          629843.2294063
+        ],
+        [
+          "command",
+          5,
+          629843.2296339
+        ],
+        [
+          "health",
+          5,
+          629843.2296742
+        ],
+        [
+          "cleanup",
+          1,
+          629843.2299975
+        ],
+        [
+          "cleanup",
+          2,
+          629843.2300116
+        ],
+        [
+          "cleanup",
+          3,
+          629843.2300387
+        ],
+        [
+          "cleanup",
+          4,
+          629843.2300502
+        ],
+        [
+          "cleanup",
+          5,
+          629843.230062
+        ],
+        [
+          "create",
+          6,
+          629843.2442272
+        ],
+        [
+          "create",
+          7,
+          629843.2444898
+        ],
+        [
+          "create",
+          8,
+          629843.2446713
+        ],
+        [
+          "create",
+          9,
+          629843.2448447
+        ],
+        [
+          "create",
+          10,
+          629843.2450108
+        ],
+        [
+          "command",
+          6,
+          629843.2599371
+        ],
+        [
+          "health",
+          6,
+          629843.2602253
+        ],
+        [
+          "command",
+          8,
+          629843.2610836
+        ],
+        [
+          "health",
+          8,
+          629843.2612111
+        ],
+        [
+          "command",
+          10,
+          629843.2618729
+        ],
+        [
+          "health",
+          10,
+          629843.2619754
+        ],
+        [
+          "command",
+          7,
+          629843.2625126
+        ],
+        [
+          "health",
+          7,
+          629843.2625891
+        ],
+        [
+          "command",
+          9,
+          629843.2630713
+        ],
+        [
+          "health",
+          9,
+          629843.263134
+        ],
+        [
+          "cleanup",
+          6,
+          629843.2636966
+        ],
+        [
+          "cleanup",
+          7,
+          629843.2637163
+        ],
+        [
+          "cleanup",
+          8,
+          629843.2637324
+        ],
+        [
+          "cleanup",
+          9,
+          629843.2637471
+        ],
+        [
+          "cleanup",
+          10,
+          629843.2637621
+        ],
+        [
+          "create",
+          11,
+          629843.291724
+        ],
+        [
+          "create",
+          12,
+          629843.2921225
+        ],
+        [
+          "create",
+          13,
+          629843.2923245
+        ],
+        [
+          "create",
+          14,
+          629843.2925043
+        ],
+        [
+          "create",
+          15,
+          629843.2927398
+        ],
+        [
+          "command",
+          12,
+          629843.306278
+        ],
+        [
+          "health",
+          12,
+          629843.3064357
+        ],
+        [
+          "command",
+          14,
+          629843.3072234
+        ],
+        [
+          "health",
+          14,
+          629843.3073504
+        ],
+        [
+          "command",
+          11,
+          629843.30778
+        ],
+        [
+          "health",
+          11,
+          629843.3078363
+        ],
+        [
+          "command",
+          13,
+          629843.3082257
+        ],
+        [
+          "health",
+          13,
+          629843.3082747
+        ],
+        [
+          "command",
+          15,
+          629843.3090278
+        ],
+        [
+          "health",
+          15,
+          629843.3091233
+        ],
+        [
+          "cleanup",
+          11,
+          629843.3095231
+        ],
+        [
+          "cleanup",
+          12,
+          629843.3095351
+        ],
+        [
+          "cleanup",
+          13,
+          629843.3095449
+        ],
+        [
+          "cleanup",
+          14,
+          629843.309554
+        ],
+        [
+          "cleanup",
+          15,
+          629843.3095637
+        ]
+      ]
+    },
+    {
+      "engine": "thread_pool",
+      "batches": [
+        {
+          "round_id": 1,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "request_start_skew_ms": 0.47809991519898176,
+          "batch_duration_ms": 8.463599951937795,
+          "p99": 6.76,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.04579999949783087,
+          "client_thread_count": 6,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629844.6725584,
+          "barrier_released_monotonic": 629844.6734501,
+          "measurements_finished_monotonic": 629844.6809367,
+          "cleanup_started_monotonic": 629844.6809369,
+          "cleanup_finished_monotonic": 629844.6809827,
+          "earliest_create_monotonic": 629844.6734688,
+          "latest_create_monotonic": 629844.6739469,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": 629844.6972079
+        },
+        {
+          "round_id": 2,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "request_start_skew_ms": 0.584100023843348,
+          "batch_duration_ms": 8.448700071312487,
+          "p99": 6.97,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.060399994254112244,
+          "client_thread_count": 6,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629844.6972079,
+          "barrier_released_monotonic": 629844.6976989,
+          "measurements_finished_monotonic": 629844.7055533,
+          "cleanup_started_monotonic": 629844.7055537,
+          "cleanup_finished_monotonic": 629844.7056141,
+          "earliest_create_monotonic": 629844.6977261,
+          "latest_create_monotonic": 629844.6983102,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": 629844.7293878
+        },
+        {
+          "round_id": 3,
+          "planned_concurrency": 5,
+          "actual_requests": 5,
+          "success": 5,
+          "failed": 0,
+          "timeouts": 0,
+          "request_start_skew_ms": 1.034499960951507,
+          "batch_duration_ms": 9.422600036486983,
+          "p99": 6.9,
+          "cleanup_failures": 0,
+          "cleanup_span_ms": 0.05959998816251755,
+          "client_thread_count": 6,
+          "pool_wait_ms": "unavailable",
+          "batch_started_monotonic": 629844.7293878,
+          "barrier_released_monotonic": 629844.7305341,
+          "measurements_finished_monotonic": 629844.7387759,
+          "cleanup_started_monotonic": 629844.7387764,
+          "cleanup_finished_monotonic": 629844.738836,
+          "earliest_create_monotonic": 629844.7306294,
+          "latest_create_monotonic": 629844.7316639,
+          "lifecycle_policy": "destroy_after_all_measurements",
+          "unknown_resources": 0,
+          "next_batch_started_monotonic": null
+        }
+      ],
+      "events": [
+        [
+          "create",
+          1,
+          629844.6734994
+        ],
+        [
+          "create",
+          2,
+          629844.6736998
+        ],
+        [
+          "create",
+          3,
+          629844.673803
+        ],
+        [
+          "create",
+          4,
+          629844.6738822
+        ],
+        [
+          "create",
+          5,
+          629844.6739611
+        ],
+        [
+          "command",
+          4,
+          629844.675297
+        ],
+        [
+          "health",
+          4,
+          629844.6753474
+        ],
+        [
+          "command",
+          2,
+          629844.6755717
+        ],
+        [
+          "health",
+          2,
+          629844.6756151
+        ],
+        [
+          "command",
+          1,
+          629844.6798777
+        ],
+        [
+          "health",
+          1,
+          629844.6799591
+        ],
+        [
+          "command",
+          3,
+          629844.6803839
+        ],
+        [
+          "health",
+          3,
+          629844.6804538
+        ],
+        [
+          "command",
+          5,
+          629844.6806729
+        ],
+        [
+          "health",
+          5,
+          629844.6807257
+        ],
+        [
+          "cleanup",
+          2,
+          629844.6809462
+        ],
+        [
+          "cleanup",
+          4,
+          629844.680956
+        ],
+        [
+          "cleanup",
+          1,
+          629844.680964
+        ],
+        [
+          "cleanup",
+          5,
+          629844.6809711
+        ],
+        [
+          "cleanup",
+          3,
+          629844.6809789
+        ],
+        [
+          "create",
+          6,
+          629844.6977665
+        ],
+        [
+          "create",
+          7,
+          629844.6979487
+        ],
+        [
+          "create",
+          8,
+          629844.6980883
+        ],
+        [
+          "create",
+          9,
+          629844.6982141
+        ],
+        [
+          "create",
+          10,
+          629844.6983302
+        ],
+        [
+          "command",
+          6,
+          629844.6995167
+        ],
+        [
+          "health",
+          6,
+          629844.6996048
+        ],
+        [
+          "command",
+          10,
+          629844.7001426
+        ],
+        [
+          "health",
+          10,
+          629844.7002032
+        ],
+        [
+          "command",
+          8,
+          629844.7005451
+        ],
+        [
+          "health",
+          8,
+          629844.7005959
+        ],
+        [
+          "command",
+          7,
+          629844.7044735
+        ],
+        [
+          "health",
+          7,
+          629844.7045599
+        ],
+        [
+          "command",
+          9,
+          629844.7051071
+        ],
+        [
+          "health",
+          9,
+          629844.70519
+        ],
+        [
+          "cleanup",
+          6,
+          629844.7055661
+        ],
+        [
+          "cleanup",
+          8,
+          629844.7055787
+        ],
+        [
+          "cleanup",
+          10,
+          629844.7055888
+        ],
+        [
+          "cleanup",
+          7,
+          629844.7055985
+        ],
+        [
+          "cleanup",
+          9,
+          629844.7056085
+        ],
+        [
+          "create",
+          11,
+          629844.7307127
+        ],
+        [
+          "create",
+          12,
+          629844.7310566
+        ],
+        [
+          "create",
+          13,
+          629844.731302
+        ],
+        [
+          "create",
+          14,
+          629844.7315037
+        ],
+        [
+          "create",
+          15,
+          629844.7316979
+        ],
+        [
+          "command",
+          14,
+          629844.7327812
+        ],
+        [
+          "health",
+          14,
+          629844.7329284
+        ],
+        [
+          "command",
+          12,
+          629844.7337606
+        ],
+        [
+          "health",
+          12,
+          629844.7338747
+        ],
+        [
+          "command",
+          11,
+          629844.7373652
+        ],
+        [
+          "health",
+          11,
+          629844.7375502
+        ],
+        [
+          "command",
+          13,
+          629844.7379154
+        ],
+        [
+          "health",
+          13,
+          629844.7379627
+        ],
+        [
+          "command",
+          15,
+          629844.7383587
+        ],
+        [
+          "health",
+          15,
+          629844.7384318
+        ],
+        [
+          "cleanup",
+          12,
+          629844.7387977
+        ],
+        [
+          "cleanup",
+          14,
+          629844.7388087
+        ],
+        [
+          "cleanup",
+          13,
+          629844.7388167
+        ],
+        [
+          "cleanup",
+          11,
+          629844.7388241
+        ],
+        [
+          "cleanup",
+          15,
+          629844.7388319
+        ]
+      ]
+    }
+  ]
+}

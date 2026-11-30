@@ -1,0 +1,17 @@
+{
+  "backup": "D:\\agentsphere\\AgentSphere-Lab-backups\\batch_engine_v2_20261125_164458.zip",
+  "sha256": "d0244fe504fe81213d0dd379cb697ec13e3268ca838b9a30501992a4b6004d60",
+  "changed_existing_files": [
+    "batch_async.py",
+    "core.py",
+    "static/app.js",
+    "static/index.html",
+    "static/styles.css",
+    "tests/test_batch_engines.py",
+    "tests/test_platform.py",
+    "tests/test_wave_burst.py"
+  ],
+  "prior_evidence_unchanged": true,
+  "historical_results_modified_since_backup": [],
+  "git_repository": false
+}

@@ -1,0 +1,50 @@
+{
+  "source": "REAL_CHROME_LIVE_LOCAL_SERVER_NO_CLOUD",
+  "checks": [
+    {
+      "name": "five_cards_and_p99",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "serial_fixed_one",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "default_interval_two",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "config_order",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "three_rounds_five_total15",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "engine_and_pool_scope",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "invalid_51",
+      "passed": true,
+      "value": true
+    },
+    {
+      "name": "not_connected_to_cloud",
+      "passed": true,
+      "value": true
+    }
+  ],
+  "screenshots": [
+    "batch_ui_live_desktop_v2.png",
+    "batch_ui_live_narrow_v2.png"
+  ],
+  "passed": true
+}

@@ -1,0 +1,6 @@
+{"directory": "C:\\Users\\WULIDD\\AppData\\Local\\Temp\\tmpgpa4434v\\results\\isolated_sdk_probe\\d2c2fbe10e744d2ea48e67ad8d44501f", "execution": "OFFLINE_SIMULATED", "summary": {"recorded": 4, "first_success": 4, "failed": 0, "valid_target_success": 4, "cleanup_failures": 0, "upstream_failures": 0, "create_peak_overlap": 1, "command_peak_overlap": 1, "experiment_type": "independent_probe", "post_create_delay_ms": 0}}
+...........................................................................................................
+----------------------------------------------------------------------
+Ran 107 tests in 25.584s
+
+OK

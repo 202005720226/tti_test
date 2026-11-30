@@ -8,8 +8,8 @@
 
 本地：
 
-- 安装 Python 3.11。固定依赖最低要求 3.11，本包在 macOS / Python 3.11 验证。先用 `python3 --version`（Windows 用 `py -3.11 --version`）确认终端用的是这个版本。
-- 有浏览器。运行网页无需 Node.js、npm 或云服务器。使用网页推送镜像时，需要本机 Docker 正常运行。
+- 安装 Python 3.10 或以上，推荐 Python 3.11。已有 Python 不符合版本时，先安装合适版本。
+- 有浏览器。无需 Node.js、npm、本地 Docker，也无需购买服务器来部署本网页。
 - 首次安装需要联网下载 Python 依赖。包内已附 AgentSphere Patch wheel；不包含其他所有平台的离线依赖，也不包含 Python 安装程序。
 
 云端：
@@ -33,19 +33,23 @@
 python3 run.py
 ```
 
-如果 `python3` 仍指向旧版本，使用 `python3.11 run.py`。也可使用系统中的 Python 3.11 完整路径。也可执行 `bash start.sh`，它优先使用 PATH 中的 `python3.11`。
+也可执行：
+
+```bash
+bash start.sh
+```
 
 Mac 可双击 `start.command`；如果系统阻止双击或没有执行权限，直接使用上面的终端命令。
 
 ### Windows
 
-在解压目录打开终端执行：
+双击 `start.cmd`，或在解压目录打开终端执行：
 
 ```powershell
-py -3.11 run.py
+py -3 run.py
 ```
 
-也可双击 `start.cmd`，它优先使用 Python 3.11。如果没有 `py` 命令，确认 `python --version` 为 3.11 后执行：
+若没有 `py` 命令但已有合适的 Python：
 
 ```powershell
 python run.py
@@ -67,7 +71,7 @@ http://127.0.0.1:8765
 python3 run.py --port 8766
 ```
 
-对应地址为 `http://127.0.0.1:8766`。Windows 将命令开头的 `python3` 换成 `py -3.11` 或正确版本的 `python`。
+对应地址为 `http://127.0.0.1:8766`。Windows 将命令开头的 `python3` 换成 `py -3` 或 `python`。
 
 只安装、不启动：
 
@@ -104,10 +108,8 @@ python3 -c "from shutil import copyfile; copyfile('config.example.json', 'config
 
 ## 4. 模板与快照
 
-已有 SWR 镜像可直接用于构建。若要上传本机镜像，先在本机准备带标签的 `linux/amd64` 镜像并启动 Docker，再在「模板与快照」展开「上传本机镜像到 SWR」。从 SWR 控制台进入“我的镜像 → 客户端上传”，生成并复制完整的 `docker login` 指令，粘贴到“SWR 登录指令”，点击“登录 SWR”。成功后，读取并选择本机镜像，填写目标组织、仓库和标签，再点击“推送到 SWR”。登录凭据由本机 Docker 管理。出现 SWR 认证错误时，到对应区域控制台生成新指令，再在上传区登录并重试。
-
-1. 在网页顶部完成「连接并查询」，再打开「模板与快照」。创建按钮在未连接或有任务执行时会禁用。
-2. 输入完整 SWR 镜像地址，格式为 `SWR域名/组织/镜像:版本`。刚在网页推送成功时可点「填入构建表单」。此按钮只填写地址。
+1. 打开“模板与快照”。
+2. 输入完整 SWR 镜像地址，格式为 `SWR域名/组织/镜像:版本`，不带 `docker pull` 或 `https://`。
 3. 组织名、模板名、镜像名由使用者自己选择；例如 `team_lab` 只是组织名示例。模板名留空可自动生成。
 4. CPU、内存默认 2 vCPU / 8 GiB。展开运行配置，确认启动命令、就绪命令、环境变量和健康检查适合镜像中的应用。
 5. 点击“创建模板并构建”，在任务动态查看进度和日志。
@@ -148,20 +150,23 @@ python3 -c "from shutil import copyfile; copyfile('config.example.json', 'config
 
 ## 6. TTI 与报告
 
-选择模板和当前默认 Ready 快照，打开「TTI 性能测试」。首次验证可选「正式 TTI 基准」，将「总共沙箱数」填 1，执行模式选串行。有多实例需求时可选并行，并行沙箱数表示同时运行的上限（1～10，且不超过总数）。正式测试和并发诊断分别出结果。分波诊断的总实例数为波次数乘以每波并发数。
+选好目标快照，在“TTI 性能测试”设置总轮数，默认 3 轮。可选**串行**（逐个创建、检测、销毁）或**并行**（同时最多 N 个沙箱，N 可设为 1～10 且不超过总轮数；完成一个再补一个）。每个沙箱独立调用 SDK、独立计时、独立探测并在结束时销毁；每次测试都计入成功率。并行模式的实际并发数还受账号云资源配额限制。
 
 | 指标 | 口径 |
 | --- | --- |
-| 创建（`create_ms`） | 发起 `Sandbox.create` 到 SDK 返回实例对象 |
-| Sandbox TTI（`sandbox_tti_ms`） | 创建发起到首条 envd 测试命令成功返回，校验退出码及 stdout |
-| OpenClaw Ready（`openclaw_ready_ms`） | 从同一起点到应用健康接口首次返回 HTTP 200 且 JSON `ok=true` |
-| OpenClaw Interactive | 当前未自动测量设备配对、WebSocket 和登录后交互，显示 `not_tested` 或 `manual_required` |
-| 批次总耗时（`batch_elapsed_ms`） | 整批运行的墙钟耗时，包含实例清理 |
-| 成功率与分位数 | 失败计入成功率分母。耗时只取有效的成功样本，少于 20 个成功样本时省略 P95 |
+| create_ms | 调用 Sandbox.create 开始到 SDK 返回实例对象 |
+| tti_ms | 同一起点到应用健康接口首次满足上述成功条件（Service Ready TTI） |
+| batch_elapsed_ms | 该批次所有测试的总墙钟耗时，包含实例清理，不等于单实例 TTI |
+| 成功率 | 成功轮数 / 实际记录的轮数，失败保留在分母中 |
+| 平均 / P50 / P95 | 仅统计成功轮次；不足 20 个成功样本不提供 P95 |
 
-应用检查失败时，已测得的 Sandbox TTI 仍保留。单实例指标不含模板构建、销毁与模型推理。历史字段 `tti_ms` 对应应用就绪时间，新报告的 Sandbox TTI 使用 `sandbox_tti_ms`。
+计时包含客户端网络、SDK、网关认证与轮询等待；不包含模板构建、客户端初始化、额外快照核对、销毁、浏览器配对或模型首字延迟。每轮新建不代表保证云端冷启动，也不代表已经验证聊天和模型推理。
 
-完成后可下载 CSV、Markdown 或 HTML。逐轮 CSV 也会写入 `results/`。平台会尝试清理已取得 ID 的测试实例。清理失败时按记录的 Sandbox ID 核对云端状态。
+**重要：当前实现的是服务就绪 TTI，不是之前讨论的设备配对 + WebSocket Interactive TTI。后者尚未接入，不应在报告中混用。**
+
+当前成功条件适合 OpenClaw 的 `/healthz`。其他应用如果响应不同，需要修改判定逻辑，不能只换路径就认为等价。
+
+CSV 逐轮保存到项目 `results/`。任务完成或停止后可下载 CSV、Markdown 和可打印 HTML 报告。停止测试会在当前调用返回后清理已取得 ID 的测试实例；清理失败会停止后续轮次并提供实例 ID。若创建请求未返回 ID，应另查云端是否有残留实例。
 
 ## 7. 可选命令行脚本
 
@@ -207,7 +212,7 @@ TTI（命令行脚本暂只支持串行；网页操作台支持串行和并行�
 AgentSphere-Lab/
 ├── run.py、start.sh、start.command、start.cmd   安装和启动
 ├── requirements.txt、constraints.txt、vendor/                   固定版本依赖与 Patch
-├── core.py、server.py、configuration.py、swr_upload.py  Python 后端
+├── core.py、server.py、configuration.py         Python 后端
 ├── static/                                    HTML / CSS / JavaScript 前端
 ├── scripts/                                   可选命令行脚本
 ├── tests/                                     离线验证
@@ -220,7 +225,11 @@ AgentSphere-Lab/
 
 已在 Mac / Python 3.11 验证依赖安装、后端与离线测试。Windows/Linux 提供跨平台入口，尚未分别在真实系统上验收。首次真实操作建议使用自己的测试账号，先查询，再小规模运行。
 
-## 9. 诊断参考
+## Sandbox TTI 指标更新
+
+核心 Sandbox TTI 从 Sandbox.create 前的 perf_counter 起点到首条唯一 printf 命令退出码为 0、stdout 精确匹配且未超时。create_ms 仅表示 SDK 返回耗时。OpenClaw Ready Time 从同一起点到网关 /healthz HTTP 200 且 JSON ok=true。Interactive TTI 需包含设备配对、WebSocket 认证及认证后交互验证；目前未实现自动验证，默认 not_tested，API interactive=true 时 manual_required，不产生时间。后续应用失败不抹掉 Sandbox TTI。
+
+历史 tti_ms 仍是应用就绪时间，不能作为 Sandbox TTI；新统计仅使用 sandbox_status=success 的 sandbox_tti_ms。串行、1～10 并行、取消、清理失败停止调度保持原机制。
 
 ### 健康检查可靠性策略
 

@@ -128,11 +128,12 @@ AgentSphere-Lab/
 ├── requirements.txt / constraints.txt     # 固定版本 Python 依赖清单（e2b==2.42.0、httpx==0.28.1 等）
 ├── vendor/
 │   └── agentsphere_e2b_patch-0.2.0-py3-none-any.whl  # 内置 AgentSphere E2B SDK Patch
+├── AgentSphere_SDK_Source.zip             # AgentSphere SDK 源码参考包
 ├── configuration.py                       # 非敏感配置加载与校验
 ├── config.example.json                    # 非敏感默认配置模板
 ├── core.py                                # 华为云 AgentSphere API/SDK 封装、模板构建、沙箱管理与 TTI 引擎
+├── batch_async.py / batch_common.py       # 异步批处理引擎与公共批处理逻辑
 ├── server.py                              # 本地 HTTP 后端与 API 路由（默认端口 8765）
-├── swr_upload.py                          # 本机 Docker 登录 SWR、列举镜像与推送逻辑
 ├── static/
 │   ├── index.html                         # Web 操作台页面结构
 │   ├── app.js                             # 前端交互与状态管理
@@ -141,20 +142,21 @@ AgentSphere-Lab/
 │   ├── create_template_build.py           # CLI：模板创建与快照构建（支持 --preview）
 │   ├── create_access_sandbox.py           # CLI：模板查询、沙箱创建访问与串行 TTI
 │   ├── isolated_sdk_probe.py              # CLI：SDK 独立排查探针（默认离线模拟）
-│   └── learn_agentsphere.py               # CLI：API 完整调用顺序示例
-├── tests/
-│   ├── test_platform.py                   # 平台核心逻辑离线测试
-│   ├── test_code_fix.py                   # 缺陷回归测试
-│   ├── test_isolated_sdk_probe.py         # SDK 探针离线测试
-│   └── test_wave_burst.py                 # 分波并发诊断离线测试
-├── docs/
-│   ├── AgentSphere 产品介绍.pdf
-│   ├── AgentSphere 用户指南.pdf
-│   ├── AgentSphere SDK参考.pdf
-│   └── AgentSphere 最佳实践.pdf
+│   └── verify_batch_ui_v2.mjs / verify_live_ui_v2.mjs  # UI 验收脚本
+├── tests/                                 # 离线单元测试套件（共 129 项，不访问云端）
+│   ├── test_platform.py / test_code_fix.py
+│   ├── test_batch_engines.py / test_batch_v2.py / test_concurrency_limits.py
+│   ├── test_local_http_v2.py / test_manual_lifecycle.py / ui_fixture_v2.py
+│   └── test_isolated_sdk_probe.py / test_wave_burst.py
+├── docs/                                  # 随包手册、PDF 文档、审计与验收记录
+│   ├── AgentSphere-Lab_Web端使用手册.md / .docx / _图文版.docx
+│   ├── AgentSphere-Lab_Web端功能核验清单.md
+│   ├── AgentSphere 产品介绍.pdf / 用户指南.pdf / SDK参考.pdf / 最佳实践.pdf
+│   ├── BATCH_ENGINE_DELIVERY*.md / ENGINE_PARITY_AUDIT.md / SDK_CONNECTION_POOL_AUDIT.md 等
+│   └── assets/web-user-guide/             # 使用手册配图
 ├── MANIFEST.sha256                        # 原始交付包文件 SHA-256 校验清单
 ├── README.md                              # 完整功能与操作手册
 └── AI_HANDOFF.md                          # AI 协助接手与维护指南
 ```
 
-> **运行时生成目录（已写入 `.gitignore`，不会提交至仓库）**：`.venv/`、`config.json`、`results/`、`__pycache__/`。
+> **运行时生成目录（已写入 `.gitignore`，不会提交至仓库）**：`.venv/`、`.venv-new/`、`config.json`、`results/`、`__pycache__/`。
