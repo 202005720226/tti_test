@@ -122,6 +122,23 @@ fi
 
 echo "==> 使用解释器: $("$PY_BIN" --version) ($PY_BIN)"
 
+# 兼容 httpx 0.28.1：移除 NO_PROXY / no_proxy 中会导致 InvalidURL(':1]') 的 ::1 / [::1] 项
+sanitize_no_proxy() {
+  local val="$1"
+  "$PY_BIN" -c '
+import sys
+items = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+items = [x for x in items if x not in ("::1", "[::1]")]
+print(",".join(items))
+' "$val"
+}
+if [[ -n "${NO_PROXY:-}" ]]; then
+  export NO_PROXY="$(sanitize_no_proxy "$NO_PROXY")"
+fi
+if [[ -n "${no_proxy:-}" ]]; then
+  export no_proxy="$(sanitize_no_proxy "$no_proxy")"
+fi
+
 # 2. 创建项目虚拟环境并安装固定版本依赖（含内置 vendor/ Patch wheel）
 echo "==> 初始化虚拟环境并安装依赖..."
 "$PY_BIN" run.py --setup

@@ -71,6 +71,15 @@ if (-not $PyCmd) {
 
 Write-Host "==> 使用解释器: $(& $PyCmd @PyArgs --version)"
 
+# 兼容 httpx 0.28.1：移除 NO_PROXY / no_proxy 中的 ::1 / [::1]
+foreach ($varName in @("NO_PROXY", "no_proxy")) {
+    $val = [Environment]::GetEnvironmentVariable($varName)
+    if ($val) {
+        $cleaned = ($val -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne "::1" -and $_ -ne "[::1]" }) -join ","
+        [Environment]::SetEnvironmentVariable($varName, $cleaned)
+    }
+}
+
 # 2. 创建项目虚拟环境并安装固定版本依赖
 Write-Host "==> 初始化虚拟环境并安装依赖..."
 & $PyCmd @PyArgs run.py --setup
