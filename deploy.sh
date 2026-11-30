@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
 # AgentSphere Lab 通用本地部署脚本（macOS / Linux）
 # 用法：
-#   ./deploy.sh                  # 安装依赖、运行离线自检并启动服务（默认端口 8765）
-#   ./deploy.sh --port 8766      # 指定端口启动
-#   ./deploy.sh --setup-only     # 仅初始化 .venv 与安装依赖，不启动服务
-#   ./deploy.sh --skip-tests     # 跳过离线单元测试直接启动
+#   ./deploy.sh                        # 自动查找 Python 3.11+、安装依赖、运行离线测试并启动服务（默认端口 8765）
+#   ./deploy.sh --port 8766            # 指定端口启动
+#   ./deploy.sh --python /path/python  # 手动指定 Python 3.11+ 解释器路径
+#   ./deploy.sh --setup-only           # 仅初始化 .venv、安装依赖并自检，不启动服务
+#   ./deploy.sh --skip-tests           # 跳过离线单元测试直接启动
 
 set -euo pipefail
 
 PORT=8765
 SETUP_ONLY=0
 SKIP_TESTS=0
+CUSTOM_PYTHON="${PYTHON_BIN:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port)
       PORT="${2:?--port 需要指定端口号}"
+      shift 2
+      ;;
+    --python)
+      CUSTOM_PYTHON="${2:?--python 需要指定解释器路径}"
       shift 2
       ;;
     --setup-only)
@@ -27,7 +33,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -40,19 +46,77 @@ done
 PROJECT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$PROJECT_DIR"
 
-# 1. 检测 Python 3.11+
+is_valid_python() {
+  local bin="$1"
+  [[ -n "$bin" ]] || return 1
+  if [[ "$bin" == */* ]]; then
+    [[ -x "$bin" ]] || return 1
+  else
+    command -v "$bin" >/dev/null 2>&1 || return 1
+  fi
+  "$bin" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null
+}
+
+# 1. 检测 Python 3.11+（优先显式参数 -> PATH -> 常见安装路径 / uv / pyenv / conda）
 PY_BIN=""
-for candidate in python3.11 python3 python; do
-  if command -v "$candidate" >/dev/null 2>&1; then
-    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+
+if [[ -n "$CUSTOM_PYTHON" ]]; then
+  if is_valid_python "$CUSTOM_PYTHON"; then
+    PY_BIN="$CUSTOM_PYTHON"
+  else
+    echo "错误：指定的 Python 不可用或版本低于 3.11: $CUSTOM_PYTHON" >&2
+    exit 1
+  fi
+fi
+
+if [[ -z "$PY_BIN" ]]; then
+  for candidate in python3.11 python3.12 python3.13 python3 python; do
+    if is_valid_python "$candidate"; then
+      PY_BIN="$(command -v "$candidate")"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$PY_BIN" ]] && command -v uv >/dev/null 2>&1; then
+  uv_py="$(uv python find '>=3.11' 2>/dev/null || true)"
+  if is_valid_python "$uv_py"; then
+    PY_BIN="$uv_py"
+  fi
+fi
+
+if [[ -z "$PY_BIN" ]]; then
+  shopt -s nullglob
+  for candidate in \
+    /opt/homebrew/bin/python3.11 \
+    /opt/homebrew/bin/python3.12 \
+    /opt/homebrew/bin/python3.13 \
+    /opt/homebrew/bin/python3 \
+    /usr/local/bin/python3.11 \
+    /usr/local/bin/python3.12 \
+    /usr/local/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
+    "$HOME"/.local/share/uv/python/cpython-3.11*/bin/python3* \
+    "$HOME"/.local/share/uv/python/cpython-3.12*/bin/python3* \
+    "$HOME"/.local/share/uv/python/cpython-3.13*/bin/python3* \
+    "$HOME"/.pyenv/versions/3.11*/bin/python \
+    "$HOME"/.pyenv/versions/3.12*/bin/python \
+    "$HOME"/.pyenv/versions/3.13*/bin/python \
+    "$HOME"/miniconda3/bin/python \
+    "$HOME"/anaconda3/bin/python
+  do
+    if is_valid_python "$candidate"; then
       PY_BIN="$candidate"
       break
     fi
-  fi
-done
+  done
+  shopt -u nullglob
+fi
 
 if [[ -z "$PY_BIN" ]]; then
-  echo "错误：未找到 Python 3.11+，请先安装 Python 3.11 或以上版本。" >&2
+  echo "错误：未找到 Python 3.11+。请先安装 Python 3.11+，或使用 --python /path/to/python3.11 指定路径。" >&2
   exit 1
 fi
 
@@ -73,7 +137,7 @@ if [[ "$SKIP_TESTS" -eq 0 ]]; then
 fi
 
 if [[ "$SETUP_ONLY" -eq 1 ]]; then
-  echo "==> 初始化完成。后续可直接运行: ./start.sh 或 $PY_BIN run.py --port $PORT"
+  echo "==> 初始化完成。后续可直接运行: $PY_BIN run.py --port $PORT"
   exit 0
 fi
 

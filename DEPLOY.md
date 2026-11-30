@@ -30,9 +30,10 @@ chmod +x deploy.sh start.sh start.command
 
 常用参数：
 ```bash
-./deploy.sh --port 8766     # 指定端口（默认 8765）
-./deploy.sh --setup-only    # 仅创建 .venv、安装依赖并自检，不启动服务
-./deploy.sh --skip-tests    # 跳过离线单元测试直接启动
+./deploy.sh --port 8766               # 指定端口（默认 8765）
+./deploy.sh --python /path/python3.11 # 手动指定 Python 3.11+ 解释器路径（默认自动扫描 PATH/Homebrew/uv/pyenv/conda）
+./deploy.sh --setup-only              # 仅创建 .venv、安装依赖并自检，不启动服务
+./deploy.sh --skip-tests              # 跳过离线单元测试直接启动
 ```
 
 ### Windows（PowerShell）
@@ -45,9 +46,10 @@ cd AgentSphere-Lab
 
 常用参数：
 ```powershell
-.\deploy.ps1 -Port 8766     # 指定端口（默认 8765）
-.\deploy.ps1 -SetupOnly     # 仅初始化环境与自检，不启动服务
-.\deploy.ps1 -SkipTests     # 跳过离线单元测试直接启动
+.\deploy.ps1 -Port 8766                      # 指定端口（默认 8765）
+.\deploy.ps1 -Python "C:\Python311\python.exe" # 手动指定 Python 3.11+ 解释器
+.\deploy.ps1 -SetupOnly                      # 仅初始化环境与自检，不启动服务
+.\deploy.ps1 -SkipTests                      # 跳过离线单元测试直接启动
 ```
 
 ---

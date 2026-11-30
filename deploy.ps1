@@ -4,11 +4,13 @@
 .EXAMPLE
     .\deploy.ps1
     .\deploy.ps1 -Port 8766
+    .\deploy.ps1 -Python "C:\Python311\python.exe"
     .\deploy.ps1 -SetupOnly
     .\deploy.ps1 -SkipTests
 #>
 param(
     [int]$Port = 8765,
+    [string]$Python = "",
     [switch]$SetupOnly,
     [switch]$SkipTests
 )
@@ -16,28 +18,54 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+function Test-ValidPython {
+    param([string]$Cmd, [string[]]$ArgsPrefix = @())
+    try {
+        & $Cmd @ArgsPrefix -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
 # 1. 检测 Python 3.11+
 $PyCmd = $null
 $PyArgs = @()
 
-if (Get-Command py -ErrorAction SilentlyContinue) {
-    & py -3.11 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        $PyCmd = "py"
-        $PyArgs = @("-3.11")
+if ($Python) {
+    if (Test-ValidPython -Cmd $Python) {
+        $PyCmd = $Python
+    } else {
+        Write-Error "指定的 Python 不可用或版本低于 3.11: $Python"
+        exit 1
+    }
+}
+
+if (-not $PyCmd -and (Get-Command py -ErrorAction SilentlyContinue)) {
+    foreach ($ver in @("-3.11", "-3.12", "-3.13")) {
+        if (Test-ValidPython -Cmd "py" -ArgsPrefix @($ver)) {
+            $PyCmd = "py"
+            $PyArgs = @($ver)
+            break
+        }
     }
 }
 
 if (-not $PyCmd -and (Get-Command python -ErrorAction SilentlyContinue)) {
-    & python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    if (Test-ValidPython -Cmd "python") {
         $PyCmd = "python"
-        $PyArgs = @()
+    }
+}
+
+if (-not $PyCmd -and (Get-Command uv -ErrorAction SilentlyContinue)) {
+    $uvPy = (& uv python find ">=3.11" 2>$null | Select-Object -First 1)
+    if ($uvPy -and (Test-ValidPython -Cmd $uvPy)) {
+        $PyCmd = $uvPy
     }
 }
 
 if (-not $PyCmd) {
-    Write-Error "未找到 Python 3.11+，请先安装 Python 3.11 或以上版本并确保 py / python 在 PATH 中。"
+    Write-Error "未找到 Python 3.11+。请先安装 Python 3.11+，或使用 -Python 指定解释器路径。"
     exit 1
 }
 
