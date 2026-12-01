@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {csrf:'', connection:{connected:false}, templates:[], builds:[], selectedTemplate:'', selectedBuild:'',
-  jobs:[], sandboxes:[], activeJob:'', notified:new Set(), polling:false, busy:false, actionPending:false, errors:0};
+  jobs:[], sandboxes:[], templatePage:1, activeJob:'', notified:new Set(), polling:false, busy:false, actionPending:false, errors:0};
 const pageNames = {overview:'工作台概览',templates:'模板与快照',sandboxes:'沙箱管理',tti:'TTI 性能测试',reports:'测试报告与 API'};
 const kindNames = {build:'创建模板 / 构建',start_build:'构建快照',sandbox:'创建沙箱',connect_sandbox:'连接沙箱',tti:'TTI 测试'};
 const statusNames = {ready:'Ready',succeeded:'已完成',running:'运行中',building:'构建中',waiting:'待构建',queued:'排队中',failed:'失败',error:'失败',cancelled:'已停止',cancelling:'停止中',deleted:'已销毁',unknown:'待确认',paused:'已暂停',pending:'检查待确认',warning:'已创建，检查待确认'};
@@ -72,7 +72,7 @@ async function connect(event) {
       throw new Error('请输入自己的 API Key；不会从磁盘自动读取密钥。');
     }
     const result=await api('/api/connect',{api_key:key,api_url:$('api-url').value,sandbox_url:$('sandbox-url').value,gateway_id:$('gateway-id').value});
-    state.connection=result.connection;state.templates=result.templates;
+    state.connection=result.connection;state.templates=result.templates;state.templatePage=1;
     $('api-key').value='';$('api-key').type='password';
     renderTemplates();controls();toast(`连接成功，查询到 ${result.templates.length} 个云端模板。`);
   });
@@ -80,7 +80,7 @@ async function connect(event) {
 
 async function queryTemplates() {
   if(!state.connection.connected) throw new Error('请先连接 AgentSphere');
-  const data=await api('/api/templates');state.templates=data.templates;
+  const data=await api('/api/templates');state.templates=data.templates;state.templatePage=1;
   $('template-list-hint').textContent=`已查询当前区域可见模板 · ${new Date().toLocaleTimeString('zh-CN')}`;
   if(!state.templates.some(t=>t.id===state.selectedTemplate)) {state.selectedTemplate='';state.selectedBuild='';state.builds=[];}
   renderTemplates();renderBuilds();
@@ -93,7 +93,10 @@ function renderTemplates() {
   $('nav-template-count').textContent=state.connection.connected?state.templates.length:'—';
   $('metric-templates').textContent=state.connection.connected?state.templates.length:'—';
   $('metric-builds').textContent=state.connection.connected?state.templates.filter(t=>t.status==='ready').length:'—';
-  $('template-rows').innerHTML=state.templates.length?state.templates.map(t=>`<tr class="${t.id===state.selectedTemplate?'selected':''}"><td><span class="resource-name">${esc(t.name)}</span><span class="resource-id">${esc(t.id)}</span></td><td>${badge(t.status)}</td><td>${esc(t.cpu ?? '—')} vCPU<br><span class="subtle">${t.memory?metric(t.memory/1024)+' GiB':'—'}</span></td><td><button class="btn small secondary" data-template="${esc(t.id)}">查询快照</button></td></tr>`).join(''):'<tr><td colspan="4" class="empty-cell">当前还没有查询到模板。点击“查询云端模板”，或先创建一个模板。</td></tr>';
+  const pages=Math.max(1,Math.ceil(state.templates.length/10));state.templatePage=Math.min(Math.max(1,state.templatePage),pages);
+  $('template-page-info').textContent=`第 ${state.templatePage} / ${pages} 页 · 共 ${state.templates.length} 个模板`;
+  $('template-prev').disabled=state.templatePage<=1;$('template-next').disabled=state.templatePage>=pages;
+  $('template-rows').innerHTML=state.templates.length?state.templates.slice((state.templatePage-1)*10,state.templatePage*10).map(t=>`<tr class="${t.id===state.selectedTemplate?'selected':''}"><td><span class="resource-name">${esc(t.name)}</span><span class="resource-id">${esc(t.id)}</span></td><td>${badge(t.status)}</td><td>${esc(t.cpu ?? '—')} vCPU<br><span class="subtle">${t.memory?metric(t.memory/1024)+' GiB':'—'}</span></td><td><button class="btn small secondary" data-template="${esc(t.id)}">查询快照</button></td></tr>`).join(''):'<tr><td colspan="4" class="empty-cell">当前还没有查询到模板。点击“查询云端模板”，或先创建一个模板。</td></tr>';
   renderTargetSelects();
 }
 
@@ -153,7 +156,7 @@ function targetConfig() {
 }
 
 function downloads(job) {
-  return ['csv','md','html'].map(ext=>`<a class="btn small secondary" href="/api/reports/${job.id}.${ext}" download>${ext==='md'?'Markdown':ext.toUpperCase()} ↓</a>`).join('');
+  return ['summary.csv','details.csv','md','html'].map(ext=>`<a class="btn small secondary" href="/api/reports/${job.id}.${ext}" download="${ext==='summary.csv'?'tti_summary.csv':ext==='details.csv'?'tti_details.csv':`report.${ext}`}" >${ext==='md'?'Markdown':ext==='details.csv'?'明细 CSV':ext==='summary.csv'?'汇总 CSV':ext.toUpperCase()} ↓</a>`).join('');
 }
 
 function renderSandboxes() {
@@ -181,13 +184,13 @@ function renderTTI() {
   $('metric-tti-sub').textContent=`最近 ${s.attempted} 轮，成功 ${s.success} 轮`;
   $('tti-downloads').innerHTML=rows.length||job.finished_at?downloads(job):'';
   $('chart-subtitle').textContent=`${esc(job.config.diagnostic||'none')} · ${job.config.mode==='parallel'?'并行':'串行'} · 最大同时运行 ${job.config.concurrency||1} 个 · ${s.attempted}/${job.config.runs} 轮 · 批次总耗时 ${metric(job.result?.batch_elapsed_ms)} ms（含清理）`;
-  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms)}</td><td class="mono">${metric(r.sandbox_tti_ms)}<br>Ready: ${metric(r.openclaw_ready_ms)} ms<br>Interactive: ${esc(r.interactive_status || "not_tested")}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="5" class="empty-cell">正在等待第一轮结果……</td></tr>';
+  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms)}</td><td class="mono">${job.config.envd_enabled===false||r.envd_enabled===false||r.sandbox_status==='disabled'?'Disabled':metric(r.envd_ms)}</td><td class="mono">${metric(r.app_ready_ms)}</td><td class="mono">${metric(r.tti_total_ms)}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="empty-cell">正在等待第一轮结果……</td></tr>';
   if(!rows.length)return;
-  const max=Math.max(1,...rows.flatMap(r=>[Number(r.create_ms)||0,Number(r.sandbox_tti_ms)||0]))*1.2;
+  const max=Math.max(1,...rows.flatMap(r=>[Number(r.create_ms)||0,Number(r.tti_total_ms)||0]))*1.2;
   const width=760,height=250,left=60,right=24,top=20,bottom=35,plotW=width-left-right,plotH=height-top-bottom,group=plotW/rows.length,bar=Math.max(1,Math.min(20,group*.26));
   let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="各轮创建耗时与 TTI，单位毫秒">`;
   for(let i=0;i<=4;i++){const y=top+plotH*i/4;svg+=`<line class="grid-line" x1="${left}" x2="${width-right}" y1="${y}" y2="${y}"/><text x="${left-10}" y="${y+3}" text-anchor="end">${Math.round(max*(1-i/4))}</text>`;}
-  rows.forEach((r,i)=>{const x=left+group*(i+.5);for(const [key,offset,cls] of [['create_ms',-bar-2,'bar-create'],['sandbox_tti_ms',2,'bar-tti']]){const value=Number(r[key])||0,h=value/max*plotH;svg+=`<rect class="${cls}" x="${x+offset}" y="${top+plotH-h}" width="${bar}" height="${Math.max(h,value?1:0)}" rx="3"><title>第 ${r.round} 轮 ${key}：${value} ms</title></rect>`;}if(r.status!=='success')svg+=`<circle cx="${x}" cy="${top+plotH-3}" r="3" fill="#c57f67"/>`;if(rows.length<=30||i%Math.ceil(rows.length/20)===0)svg+=`<text x="${x}" y="${height-12}" text-anchor="middle">#${r.round}</text>`;});
+  rows.forEach((r,i)=>{const x=left+group*(i+.5);for(const [key,offset,cls] of [['create_ms',-bar-2,'bar-create'],['tti_total_ms',2,'bar-tti']]){const value=Number(r[key])||0,h=value/max*plotH;svg+=`<rect class="${cls}" x="${x+offset}" y="${top+plotH-h}" width="${bar}" height="${Math.max(h,value?1:0)}" rx="3"><title>第 ${r.round} 轮 ${key}：${value} ms</title></rect>`;}if(r.status!=='success')svg+=`<circle cx="${x}" cy="${top+plotH-3}" r="3" fill="#c57f67"/>`;if(rows.length<=30||i%Math.ceil(rows.length/20)===0)svg+=`<text x="${x}" y="${height-12}" text-anchor="middle">#${r.round}</text>`;});
   $('tti-chart').innerHTML=svg+'</svg>';
 }
 
@@ -343,7 +346,11 @@ function bindEvents() {
       if (!field.disabled && !field.checkValidity()) throw new Error('请检查总台数、并发数和波次数范围；总轮数最多 100，并发最多 50。');
     }
     if(['parallel_delay','serial_create'].includes($('tti-diagnostic').value) && ($('tti-mode').value!=='parallel' || Number($('tti-rounds').value)!==1))throw new Error('延迟/串行创建诊断须选择并行模式且执行轮数为1');
-    return startJob('tti',{...targetConfig(),wave_count:Number($('wave-count').value),recovery_enabled:$('wave-recovery').checked,execution_engine:$('tti-engine').value,connection_strategy:$('tti-connection').value,rounds:Number($('tti-rounds').value),batch_interval_seconds:Number($('tti-batch-interval').value),runs:Number($('tti-runs').value),diagnostic:$('tti-diagnostic').value,diagnostic_delay:Number($('tti-diagnostic-delay').value),mode:$('tti-mode').value,concurrency:Number($('tti-concurrency').value),ready_timeout:Number($('tti-deadline').value),poll_interval:Number($('tti-poll').value),app_port:Number($('tti-port').value),health_path:$('tti-path').value});}));
+    return startJob('tti',{...targetConfig(),envd_enabled:$('tti-envd').checked,wave_count:Number($('wave-count').value),recovery_enabled:$('wave-recovery').checked,execution_engine:$('tti-engine').value,connection_strategy:$('tti-connection').value,rounds:Number($('tti-rounds').value),batch_interval_seconds:Number($('tti-batch-interval').value),runs:Number($('tti-runs').value),diagnostic:$('tti-diagnostic').value,diagnostic_delay:Number($('tti-diagnostic-delay').value),mode:$('tti-mode').value,concurrency:Number($('tti-concurrency').value),ready_timeout:Number($('tti-deadline').value),poll_interval:Number($('tti-poll').value),app_port:Number($('tti-port').value),health_path:$('tti-path').value});}));
+  $('template-prev').addEventListener('click',()=>{state.templatePage--;renderTemplates();});
+  $('template-next').addEventListener('click',()=>{state.templatePage++;renderTemplates();});
+  const syncEnvd=()=>{$('tti-envd-state').textContent=$('tti-envd').checked?'开启':'关闭';};
+  $('tti-envd').addEventListener('change',syncEnvd);syncEnvd();
   $('cancel-job').addEventListener('click',()=>withButton($('cancel-job'),async()=>{if(state.activeJob)await api(`/api/jobs/${state.activeJob}/cancel`,{});await pollState();}));
   $('copy-pattern').addEventListener('click',()=>withButton($('copy-pattern'),()=>copy(accessData.pattern)));
   $('copy-gateway-token').addEventListener('click',()=>withButton($('copy-gateway-token'),()=>copy($('gateway-token-value').value)));

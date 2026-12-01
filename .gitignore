@@ -6,3 +6,10 @@ __pycache__/
 config.json
 .env
 results/
+.env.*
+!.env.example
+*.log
+*.bak_*
+docs/tail_audit_*/
+docs/batch_ui_live_*.png
+docs/browser_live_acceptance_*.json

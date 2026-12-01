@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from core import (DEFAULTS, Cloud, Job, Session, Settings, execute_job, headers_for,
-                  identifier, integer, positive, prepare_job, report_csv, report_html,
+                  identifier, integer, positive, prepare_job, report_csv, report_detail_csv, report_html,
                   report_markdown, sandbox_public, template_summary)
 import httpx
 
@@ -156,16 +156,17 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/templates/([^/]+)/builds/([^/]+)/status", path)
             if match:
                 return self.send(200, self.session.clean(self.cloud().status(match[1], match[2])))
-            match = re.fullmatch(r"/api/reports/([a-f0-9]{32})\.(csv|md|html)", path)
+            match = re.fullmatch(r"/api/reports/([a-f0-9]{32})\.(csv|summary\.csv|details\.csv|md|html)", path)
             if match:
                 job = self.session.jobs.get(match[1])
                 if not job or job.kind != "tti":
                     return self.send(404, {"error": "当前会话中没有这份报告"})
                 ext = match[2]
-                formats = {"csv": (report_csv, "text/csv; charset=utf-8"), "md": (report_markdown, "text/markdown; charset=utf-8"),
+                formats = {"summary.csv": (report_csv, "text/csv; charset=utf-8"), "details.csv": (report_detail_csv, "text/csv; charset=utf-8"), "csv": (report_csv, "text/csv; charset=utf-8"), "md": (report_markdown, "text/markdown; charset=utf-8"),
                            "html": (report_html, "text/html; charset=utf-8")}
                 make, mime = formats[ext]
-                return self.send(200, make(job), mime, f"openclaw-report-{job.id[:8]}.{ext}")
+                filename = {"csv":"tti_summary.csv", "summary.csv":"tti_summary.csv", "details.csv":"tti_details.csv"}.get(ext, f"openclaw-report-{job.id[:8]}.{ext}")
+                return self.send(200, make(job), mime, filename)
             self.send(404, {"error": "页面或接口不存在"})
         except Exception as exc:
             self.fail(exc)

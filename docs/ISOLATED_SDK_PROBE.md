@@ -20,15 +20,13 @@ SDK 证据：e2b/sandbox_sync/main.py:165、1099；commands/command.py:244、286
     .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 4 --runs 4
     .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 10 --runs 20
 
-真实运行须具备 E2B_API_KEY、E2B_SANDBOX_URL（安全环境配置），可选 E2B_API_URL。必须先确认其他任务空闲、配额和费用。只准按顺序执行以下两组各一次，合计最多 24；脚本本身不是跨进程配额管理器，不可自行重复执行：
+真实运行须具备 E2B_API_KEY、E2B_SANDBOX_URL（安全环境配置），可选 E2B_API_URL；通过 `--template-id` 和 `--build-id` 传入当前账号的模板及默认 Ready 快照 UUID。必须先确认其他任务空闲、配额和费用。只准按顺序执行以下两组各一次，合计最多 24；脚本本身不是跨进程配额管理器，不可自行重复执行：
 
-    .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 4 --runs 4 --execute-cloud --confirmed-idle-quota-cost
-    .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 10 --runs 20 --execute-cloud --confirmed-idle-quota-cost
+    .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 4 --runs 4 --template-id "<模板UUID>" --build-id "<快照UUID>" --execute-cloud --confirmed-idle-quota-cost
+    .venv-new\Scripts\python.exe -B scripts/isolated_sdk_probe.py --concurrency 10 --runs 20 --template-id "<模板UUID>" --build-id "<快照UUID>" --execute-cloud --confirmed-idle-quota-cost
 
 第二组必须等第一组目标/清理正常后再运行；任何认证/配额/资源不明问题停止。脚本只接受这两种云端规模组合，预检目标默认 Ready build、CPU、内存。预检不能消除运行中默认快照被外部改变的竞态，因此仍逐实例核验实际 build。
 
-当前阻塞：本进程无 E2B_API_KEY、E2B_SANDBOX_URL，尚未收到认证配置位置和配额/空闲/费用确认；没有发起预检或真实 create。不能声称未复现或已复现。
 
-已有对照报告 tti_6d0bbda1602f475682b948f9e587e2f7.csv 存在，同目标模板/build，20 次中 17 次命令成功。三失败 ID 与用户提供一致，均在 2026-11-17 北京时间 12:18:18 开始对应轮次。该原始数据未修改。
 
 后续解释：独立脚本也失败只说明原业务调度器不是必要条件；全部成功只能说明这一次未复现。独立脚本省去 healthz，结果写盘也占用主调度线程时间，因此与完整基准请求密度及平均 TTI 不严格可比。CSV 保存单调时钟纳秒边界、北京时间及重叠轮次；错误记录脱敏 traceback，不能可靠取得的原始 HTTP 状态/request ID 为 unavailable。仍需服务端关联 ID、时刻、网关路由/upstream 连接日志区分 SDK/Patch/服务端交互。
