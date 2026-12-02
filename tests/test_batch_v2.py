@@ -68,6 +68,7 @@ class BatchV2(unittest.TestCase):
                 self.assertEqual(headers["E2b-Traffic-Access-Token"],"fake-traffic-"+str(n))
                 event("health",n)
                 if cancel=="health":job.cancel.set()
+                if fault=="health_502":return SimpleNamespace(status_code=502)
             return SimpleNamespace(status_code=200,json=lambda:{"ok":fault!="health","buildID":BID},raise_for_status=lambda:None)
         class Client:
             def __init__(self,*args,**kw):self.closed=False;self.used=False;self.pool=bool(args) or "limits" in kw;clients.append(self)
@@ -81,7 +82,7 @@ class BatchV2(unittest.TestCase):
             async def __aexit__(self,*a):self.close()
             async def get(self,url,headers,timeout):
                 self.used=True;return response(url,headers)
-        with tempfile.TemporaryDirectory() as d,patch.object(batch_async.asyncio,"sleep",controlled_sleep),patch.object(core,"RESULTS",Path(d)),patch.object(core,"Sandbox",SyncSDK),patch.object(batch_async,"AsyncSandbox",AsyncSDK),patch.object(core,"ApplicationHTTP",Client),patch.object(core.httpx,"Client",Client),patch.object(core.httpx,"AsyncClient",AsyncClient),patch.object(core,"health_get",side_effect=lambda url,headers,timeout:response(url,headers)),patch.object(core,"verify_build",return_value=BID),patch.object(cloud,"chosen_build",wraps=cloud.chosen_build) as preflight:
+        with tempfile.TemporaryDirectory() as d,patch.object(batch_async.asyncio,"sleep",controlled_sleep),patch.object(core,"RESULTS",Path(d)),patch.object(core,"warmup_sync"),patch.object(batch_async,"warmup"),patch.object(core,"Sandbox",SyncSDK),patch.object(batch_async,"AsyncSandbox",AsyncSDK),patch.object(core,"ApplicationHTTP",Client),patch.object(core.httpx,"Client",Client),patch.object(core.httpx,"AsyncClient",AsyncClient),patch.object(core,"health_get",side_effect=lambda url,headers,timeout:response(url,headers)),patch.object(core,"verify_build",return_value=BID),patch.object(cloud,"chosen_build",wraps=cloud.chosen_build) as preflight:
             try:core.work_tti(job,cloud,cfg)
             except (RuntimeError,core.Cancelled):pass
             self.assertEqual(preflight.call_count,1)
@@ -115,9 +116,15 @@ class BatchV2(unittest.TestCase):
             self.assertEqual(sum(e[0]=="cleanup" for e in events),5)
     def test_command_timeout_and_health_failure(self):
         for engine in ("thread_pool","async_io"):
-            job,_,_=self.exercise(engine,fault="command_timeout");self.assertEqual(core.statistics_for(job.rows)["success"],5)
-            job,_,_=self.exercise(engine,fault="health");self.assertEqual(core.statistics_for(job.rows)["success"],6)
-            self.assertTrue(all(r["openclaw_ready_status"]=="failed" for r in job.rows))
+            job, _, _ = self.exercise(engine, fault="command_timeout")
+            self.assertEqual(core.statistics_for(job.rows)["success"], 6)
+            self.assertEqual(sum(r["sandbox_status"] == "success" for r in job.rows), 5)
+
+            job, _, _ = self.exercise(engine, fault="health_502")
+            self.assertEqual(core.statistics_for(job.rows)["success"], 0)
+            self.assertTrue(all(r["sandbox_status"] == "success" for r in job.rows))
+            self.assertTrue(all(r["openclaw_ready_status"] == "failed" for r in job.rows))
+            self.assertTrue(all("HTTP 502" in r["error"] for r in job.rows))
     def test_multistage_cancellation(self):
         for engine in ("thread_pool","async_io"):
             for stage in ("create","command","health","cleanup"):
@@ -145,17 +152,19 @@ class BatchV2(unittest.TestCase):
         self.assertTrue(row["recovery_success"]);self.assertEqual(row["sandbox_status"],"failed");self.assertEqual(row["sandbox_tti_ms"],"")
     def test_percentile_vectors_and_export(self):
         for values,expected in (([],None),([7],7),([4]*100,4),(list(range(1,11)),10),(list(range(1,101)),99),(list(range(1,1001)),990),([1]*99+[999999],1)):
-            rows=[dict(round=i+1,status="success",sandbox_status="success",sandbox_tti_ms=v,target_build_valid=True) for i,v in enumerate(values)]
+            rows=[dict(round=i+1,status="success",openclaw_ready_status="success",tti_total_ms=v,target_build_valid=True) for i,v in enumerate(values)]
             self.assertEqual(core.statistics_for(rows)["p99"],expected)
             rows.append(dict(status="failed",sandbox_status="failed",sandbox_tti_ms=9999999,exception_type="TimeoutError"))
             self.assertEqual(core.statistics_for(rows)["p99"],expected)
         job,_,_=self.exercise("async_io")
         self.assertIn("P99",core.report_markdown(job));self.assertIn("P99",core.report_html(job))
-        data=list(csv.DictReader(io.StringIO(core.report_csv(job))));self.assertIn("p99",data[0]["batch_metrics"]);self.assertEqual(float(data[0]["overall_p99_ms"]),core.statistics_for(job.rows)["p99"])
+        data=list(csv.DictReader(io.StringIO(core.report_detail_csv(job).lstrip("\ufeff"))));self.assertIn("p99",data[0]["batch_metrics"]);self.assertEqual(float(data[0]["overall_p99_ms"]),core.statistics_for(job.rows)["p99"])
     def test_legacy_raw_rows(self):
-        self.assertEqual(core.statistics_for([dict(sandbox_status="success",sandbox_tti_ms=17)])["p99"],17)
+        self.assertIsNone(core.statistics_for([dict(sandbox_status="success", sandbox_tti_ms=17)])["p99"])
         self.assertIsNone(core.statistics_for([])["p99"])
-        stats=core.statistics_for([dict(sandbox_status="success")]);self.assertIsNone(stats["p99"]);self.assertEqual(stats["missing_valid_samples"],1)
+        stats = core.statistics_for([dict(openclaw_ready_status="success")])
+        self.assertIsNone(stats["p99"])
+        self.assertEqual(stats["missing_valid_samples"], 1)
 
     def test_interval_cancellation(self):
         for engine in ("thread_pool","async_io"):
@@ -185,8 +194,8 @@ class BatchV2(unittest.TestCase):
         with self.assertRaises(RuntimeError):validate_command(SimpleNamespace(exit_code=1,stdout="marker"),"marker",9,10)
         with self.assertRaises(RuntimeError):validate_command(good,"other",9,10)
     def test_global_p99_not_average_of_batches(self):
-        rows=[dict(sandbox_status="success",sandbox_tti_ms=1,cleanup_error="") for _ in range(99)]
-        rows.append(dict(sandbox_status="success",sandbox_tti_ms=1000,cleanup_error=""))
+        rows=[dict(openclaw_ready_status="success",tti_total_ms=1,cleanup_error="") for _ in range(99)]
+        rows.append(dict(openclaw_ready_status="success",tti_total_ms=1000,cleanup_error=""))
         self.assertEqual(core.statistics_for(rows)["p99"],1)
         self.assertNotEqual(core.statistics_for(rows)["p99"],(core.statistics_for(rows[:99])["p99"]+core.statistics_for(rows[99:])["p99"])/2)
 
@@ -215,7 +224,7 @@ class BatchV2(unittest.TestCase):
                         async def get(self,url,**kw):
                             if "/sandboxes/" not in url:await hold("health")
                             return SimpleNamespace(status_code=200,json=lambda:{"ok":True,"buildID":BID},raise_for_status=lambda:None)
-                    with tempfile.TemporaryDirectory() as d,patch.object(core,"RESULTS",Path(d)),patch.object(batch_async,"AsyncSandbox",SDK),patch.object(batch_async.httpx,"AsyncClient",Client):
+                    with tempfile.TemporaryDirectory() as d,patch.object(core,"RESULTS",Path(d)),patch.object(batch_async,"warmup"),patch.object(batch_async,"AsyncSandbox",SDK),patch.object(batch_async.httpx,"AsyncClient",Client):
                         runner=asyncio.create_task(batch_async.run(job,FakeCloud(ctx),cfg))
                         await asyncio.wait_for(reached.wait(),2)
                         runner.cancel();await asyncio.sleep(0);release.set()
@@ -224,6 +233,45 @@ class BatchV2(unittest.TestCase):
                     self.assertTrue(all(c.closed for c in clients))
                     self.assertEqual([t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()],[])
                 asyncio.run(scenario())
+    def test_async_warmup_cancellation_drains_creation_and_cleans_up(self):
+        async def scenario():
+            ctx = session()
+            cfg = tti_config(mode="parallel", concurrency=3)
+            job = core.Job(ctx, "tti", cfg)
+            create_started = asyncio.Event()
+            create_release = asyncio.Event()
+            killed = []
+            started = []
+
+            async def create(**opts):
+                sid = f"warmup-{len(started) + 1}"
+                started.append(sid)
+                if len(started) == 3:
+                    create_started.set()
+                await create_release.wait()
+
+                async def kill(**options):
+                    killed.append((sid, options["request_timeout"]))
+
+                return SimpleNamespace(sandbox_id=sid, traffic_access_token="fake",
+                                       _envd_access_token="fake", kill=kill)
+
+            with patch.object(batch_async.AsyncSandbox, "create", side_effect=create):
+                warmup = asyncio.create_task(batch_async.warmup(job, FakeCloud(ctx), cfg))
+                await asyncio.wait_for(create_started.wait(), timeout=1)
+                warmup.cancel()
+                await asyncio.sleep(0)
+                create_release.set()
+                with self.assertRaises(core.Cancelled):
+                    await asyncio.wait_for(warmup, timeout=1)
+
+            self.assertCountEqual(killed, [(sid, 15) for sid in started])
+            self.assertEqual(job.result["warmup"]["status"], "cancelled")
+            self.assertEqual(job.result["warmup"]["cleaned_count"], 3)
+            self.assertEqual(job.rows, [])
+
+        asyncio.run(scenario())
+
     def test_async_exact_measurement_boundaries(self):
         from test_platform import Clock
         clock=Clock();ctx=session();cfg=tti_config(runs=1,concurrency=1,batch_interval_seconds=0)
@@ -244,8 +292,13 @@ class BatchV2(unittest.TestCase):
                 return SimpleNamespace(status_code=200,json=lambda:{"ok":True,"buildID":BID},raise_for_status=lambda:None)
         with tempfile.TemporaryDirectory() as d,patch.object(core,"RESULTS",Path(d)),patch.object(batch_async,"AsyncSandbox",SDK),patch.object(batch_async.httpx,"AsyncClient",Client),patch.object(batch_async,"time",clock):
             asyncio.run(batch_async.run(job,FakeCloud(ctx),cfg))
-        self.assertEqual(job.rows[0]["sandbox_tti_ms"],200)
-        self.assertEqual(job.rows[0]["openclaw_ready_ms"],300)
+        row = job.rows[0]
+        self.assertAlmostEqual(row["create_ms"], 200)
+        self.assertAlmostEqual(row["app_ready_ms"], 100)
+        self.assertAlmostEqual(row["tti_total_ms"], 300)
+        self.assertAlmostEqual(row["envd_ms"], 0)
+        self.assertAlmostEqual(row["sandbox_tti_ms"], 200)
+        self.assertAlmostEqual(row["openclaw_ready_ms"], 100)
         # Same exact expectations as sync test_platform.MeasurementTests.
 
     def test_backend_rejects_inert_strategy_and_invalid_diagnostic(self):

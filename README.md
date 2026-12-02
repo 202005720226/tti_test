@@ -150,15 +150,16 @@ python3 -c "from shutil import copyfile; copyfile('config.example.json', 'config
 
 ## 6. TTI 与报告
 
-选好目标快照，在“TTI 性能测试”设置总轮数，默认 3 轮。可选**串行**（逐个创建、检测、销毁）或**并行**（同时最多 N 个沙箱，N 可设为 1～10 且不超过总轮数；完成一个再补一个）。每个沙箱独立调用 SDK、独立计时、独立探测并在结束时销毁；每次测试都计入成功率。并行模式的实际并发数还受账号云资源配额限制。
+选好目标快照，在「TTI 性能测试」设置每批并发数和批次数。测试开始前先并发创建一整批预热沙箱，全部清理后再进入正式测量。预热使用与正式测试相同的 SDK 引擎，预热台数等于每批并发数，串行时为 1。预热不计入正式样本；它发送创建和销毁请求，应用健康检查仍从正式测量时开始。
 
-| 指标 | 口径 |
+| 指标 | 计时区间 |
 | --- | --- |
-| create_ms | 调用 Sandbox.create 开始到 SDK 返回实例对象 |
-| tti_ms | 同一起点到应用健康接口首次满足上述成功条件（Service Ready TTI） |
-| batch_elapsed_ms | 该批次所有测试的总墙钟耗时，包含实例清理，不等于单实例 TTI |
-| 成功率 | 成功轮数 / 实际记录的轮数，失败保留在分母中 |
-| 平均 / P50 / P95 | 仅统计成功轮次；不足 20 个成功样本不提供 P95 |
+| 创建（`create_ms`） | 发出 Create 请求 → SDK 返回实例 |
+| envd（`envd_ms`） | SDK 返回实例 → 首条命令通过验证。关闭 envd 时显示 `Disabled` |
+| 应用就绪（`app_ready_ms`） | SDK 返回实例 → `/healthz` 首次返回 HTTP 200 且 JSON `ok=true` |
+| TTI total（`tti_total_ms`） | 发出 Create 请求 → `/healthz` 首次通过，等于创建加应用就绪 |
+| 批次总耗时（`batch_elapsed_ms`） | 正式测试的总耗时，包含实例清理 |
+| 成功率和分位数 | 失败计入成功率分母。分位数使用有效成功样本，少于 20 个样本时省略 P95 |
 
 计时包含客户端网络、SDK、网关认证与轮询等待；不包含模板构建、客户端初始化、额外快照核对、销毁、浏览器配对或模型首字延迟。每轮新建不代表保证云端冷启动，也不代表已经验证聊天和模型推理。
 
@@ -225,15 +226,13 @@ AgentSphere-Lab/
 
 已在 Mac / Python 3.11 验证依赖安装、后端与离线测试。Windows/Linux 提供跨平台入口，尚未分别在真实系统上验收。首次真实操作建议使用自己的测试账号，先查询，再小规模运行。
 
-## Sandbox TTI 指标更新
+## 明细导出兼容字段
 
-核心 Sandbox TTI 从 Sandbox.create 前的 perf_counter 起点到首条唯一 printf 命令退出码为 0、stdout 精确匹配且未超时。create_ms 仅表示 SDK 返回耗时。OpenClaw Ready Time 从同一起点到网关 /healthz HTTP 200 且 JSON ok=true。Interactive TTI 需包含设备配对、WebSocket 认证及认证后交互验证；目前未实现自动验证，默认 not_tested，API interactive=true 时 manual_required，不产生时间。后续应用失败不抹掉 Sandbox TTI。
-
-历史 tti_ms 仍是应用就绪时间，不能作为 Sandbox TTI；新统计仅使用 sandbox_status=success 的 sandbox_tti_ms。串行、1～10 并行、取消、清理失败停止调度保持原机制。
+`sandbox_tti_ms` 保留从发出 Create 请求到首条 envd 命令通过验证的历史口径，等于创建加 envd 耗时。`openclaw_ready_ms` 对应从创建返回开始的应用就绪耗时，`tti_ms` 对应包含创建耗时的 TTI total。既有报告保留原始记录。
 
 ### 健康检查可靠性策略
 
-Sandbox TTI 定义保持不变；应用健康失败不会清空已测得的 Sandbox TTI。
+envd 和健康检查在创建返回后独立执行，各自记录耗时和状态。
 `ready_timeout` 仍为从创建开始的总测量截止时间（默认 60 秒，可配置 0.1～120 秒）。
 `health_request_timeout` 默认 5 秒（可配置 0.1～5 秒），连接、读取及单次请求总时限均不超过该值与剩余预算的较小值；请求总时限通过异步取消执行，不留下后台请求线程。
 `health_max_attempts` 默认 60（可配置 1～600），达到次数上限或总截止时间即停止；重试间隔也受剩余预算限制。

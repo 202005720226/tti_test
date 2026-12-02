@@ -66,6 +66,8 @@ async def _run(job, cloud, config):
         try:
             job.check_cancel();row["openclaw_ready_status"]="failed"
             failures={}
+            last = "创建后尚未收到健康响应"
+            row["health_attempts"] = 0
             for attempt in range(config.get("health_max_attempts",60)):
                 job.check_cancel();remaining=deadline-time.perf_counter()
                 if remaining<=0:break
@@ -77,20 +79,21 @@ async def _run(job, cloud, config):
                     received=time.perf_counter();row["last_http_status"]=response.status_code
                     if received<=deadline and healthy_response(response):
                         row.update(status="success",openclaw_ready_status="success",application_ready_at=c.now(),
-                                   openclaw_ready_ms=(received-start)*1000,tti_ms=(received-start)*1000,
+                                   openclaw_ready_ms=(received-create_end)*1000,tti_ms=(received-start)*1000,
                                    health_ready_monotonic=received,app_ready_ms=(received-create_end)*1000,tti_total_ms=(received-start)*1000)
                         break
                     category=("deadline_exceeded" if received>deadline else "gateway_http" if response.status_code in (502,503,504) else "auth_http" if response.status_code in (401,403) else "application_not_ready" if response.status_code==200 else "http_error")
                     failures[category]=failures.get(category,0)+1
+                    last = f"HTTP {response.status_code}，未满足 200 且 JSON ok=true"
                 except (httpx.HTTPError,ValueError,TimeoutError) as exc:
                     category=c.health_failure(exc);failures[category]=failures.get(category,0)+1
-                    row["error"]=job.session.clean(str(exc))[:1500]
+                    last = job.session.clean(f"{category}: {type(exc).__name__}: {exc}")[:1500]
                 row["health_failure_counts"]=json.dumps(failures)
                 if attempt+1 < config.get("health_max_attempts",60):
                     await pause(min(config["poll_interval"],max(0,deadline-time.perf_counter())))
             if row["status"]!="success":
                 row["health_stop_reason"]="deadline_exceeded" if time.perf_counter()>=deadline else "attempts_exhausted"
-                row["error"]=row["health_stop_reason"]
+                row["error"] = f"{row['health_stop_reason']}；总截止时间 {config['ready_timeout']} 秒；{last}"
         except (c.Cancelled,asyncio.CancelledError):row.update(status="cancelled",error="用户停止测试")
         except Exception as exc:
             c.trace_failure(job,row,"health",exc);row["error"]=job.session.clean(str(exc))[:1500]
@@ -157,7 +160,8 @@ async def _run(job, cloud, config):
                 received=time.perf_counter()
                 validate_command(result,marker,received,deadline)
                 if config.get("diagnostic")=="wave_burst":row["first_command_status"]="success"
-                row.update(sandbox_status="success",command_ready_at=c.now(),envd_ms=(received-start)*1000)
+                row.update(sandbox_status="success", command_ready_at=c.now(),
+                           envd_ms=(received - create_end) * 1000, sandbox_tti_ms=(received - start) * 1000)
             else:
                 row.update(sandbox_status="disabled",envd_ms="Disabled",sandbox_tti_ms="");gate_passed=True
 
@@ -313,35 +317,31 @@ async def run(job, cloud, config):
         observation["max_loop_lag_ms"]=max((s["lag_ms"] for s in observation["samples"]),default=None)
 
 
-async def warmup(job,cloud,config):
+async def warmup(job, cloud, config):
     import core as c
-    record={"status":"running","operation":"Create + Kill; includes cloud path warmup","started_at":c.now()}
-    record["transport_scope"]="SDK-managed cached transport for matching configuration; client wrappers and TCP/TLS connection reuse are not guaranteed"
-    job.result["warmup"]=record;job.log("预热开始：独立 Create + Kill，不计入正式样本")
-    sdk=None
-    job.check_cancel()
-    try:
-        sdk=await AsyncSandbox.create(template=config["template_id"],timeout=180,**dict(cloud.settings.sdk_options(),request_timeout=config["ready_timeout"]))
-        record["sandbox_id"]=sdk.sandbox_id
-        job.session.remember(sdk.traffic_access_token,sdk._envd_access_token)
-        job.log("预热 Create 成功")
-    except BaseException as exc:
-        record.update(status="failed",resource_state="UNKNOWN_RESOURCE_STATE",error=job.session.clean(str(exc)))
-        job.log("预热失败，正式测试未开始")
-        raise
-    finally:
-        if sdk is not None:
+    count = config.get("concurrency", 1)
+    record = c.begin_warmup(job, count)
+    options = dict(cloud.settings.sdk_options(), request_timeout=config["ready_timeout"])
+
+    async def create():
+        job.check_cancel()
+        sdk = await AsyncSandbox.create(template=config["template_id"], timeout=180, **options)
+        job.session.remember(sdk.traffic_access_token, sdk._envd_access_token)
+        return sdk
+
+    async def drain(group):
+        # Requests already sent must finish so that returned IDs can be cleaned up.
+        while True:
             try:
-                cleanup=asyncio.create_task(sdk.kill(request_timeout=15))
-                try:await asyncio.shield(cleanup)
-                except asyncio.CancelledError:
-                    job.cancel.set();await cleanup
-                record["cleanup_success"]=True;job.log("预热 Kill 成功")
-            except BaseException as exc:
-                record.update(status="failed",cleanup_success=False,error=job.session.clean(str(exc)))
-                job.result.setdefault("residual_sandbox_ids",[]).append(sdk.sandbox_id)
-                job.log("预热清理失败，停止正式测试")
-                raise
-    record.update(status="success",finished_at=c.now())
-    job.log("预热结束，预热实例已清理")
-    job.check_cancel()
+                return await asyncio.shield(group)
+            except asyncio.CancelledError:
+                job.cancel.set()
+                if group.cancelled():
+                    raise
+
+    creates = await drain(asyncio.gather(*(create() for _ in range(count)), return_exceptions=True))
+    created = c.warmup_created(job, record, creates)
+    outcomes = await drain(asyncio.gather(
+        *(sdk.kill(request_timeout=15) for sdk in created), return_exceptions=True,
+    ))
+    c.finish_warmup(job, record, created, outcomes)

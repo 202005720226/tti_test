@@ -32,7 +32,7 @@ class WaveTests(unittest.TestCase):
             sdk.commands=SimpleNamespace(run=command); sdk.kill=kill
             return sdk
         if preflight: cloud.chosen_build=lambda *a: (_ for _ in ()).throw(RuntimeError('mock preflight failure'))
-        with tempfile.TemporaryDirectory() as d, patch.object(core,'RESULTS',Path(d)), patch.object(core.Sandbox,'create',side_effect=create), patch.object(core,'verify_build',return_value=cfg['build_id']), patch.object(core,'request_identity',return_value={}), patch.object(core,'health_get',return_value=SimpleNamespace(status_code=200,json=lambda:{'ok':True})):
+        with tempfile.TemporaryDirectory() as d, patch.object(core,'RESULTS',Path(d)), patch.object(core,'warmup_sync'), patch.object(core.Sandbox,'create',side_effect=create), patch.object(core,'verify_build',return_value=cfg['build_id']), patch.object(core,'request_identity',return_value={}), patch.object(core,'health_get',return_value=SimpleNamespace(status_code=200,json=lambda:{'ok':True})):
             try: core.work_tti(job,cloud,cfg)
             except (RuntimeError,core.Cancelled): pass
             self.assertEqual(len(created),len(killed))

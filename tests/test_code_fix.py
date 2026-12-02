@@ -72,7 +72,7 @@ class CodeFixTests(unittest.TestCase):
         self.assertNotIn('api_key',json.dumps(ma));self.assertIn('pyqwest',ma['runtime']['versions'])
     def test_legacy_stats(self):
         r=dict(sandbox_status='success',sandbox_tti_ms=12,create_ms=2,status='success',cleanup_error='')
-        self.assertEqual(core.statistics_for([r])['success'],1)
+        self.assertEqual(core.statistics_for([r])['success'],0)
     def test_persistence(self):
         ctx=session();cfg=tti_config(runs=1);job=core.Job(ctx,'tti',cfg)
         r=self.measurement()
@@ -83,14 +83,14 @@ class CodeFixTests(unittest.TestCase):
             core.execute_job(job,ctx.settings,cfg)
             m=json.loads((Path(d)/('metadata_'+job.id+'.json')).read_text(encoding='utf-8'))
             self.assertTrue(m['runtime']['finished_at'])
-            self.assertIn('finished_at',core.report_csv(job));self.assertIn('source_sha256',core.report_html(job))
+            self.assertIn('finished_at',core.report_detail_csv(job));self.assertIn('source_sha256',core.report_html(job))
 
     def test_delay_actual_wait(self):
         r=self.measurement(config=tti_config(diagnostic="parallel_delay", diagnostic_delay=.01))
         self.assertGreaterEqual(r['diagnostic_wait_ms'],9.999)
         self.assertTrue(r['command_start_at'])
     def test_effective_percentiles_exclude_invalid(self):
-        rows=[dict(sandbox_status='success',sandbox_tti_ms=n,target_build_valid=True,create_ms=1,status='success',cleanup_error='') for n in range(1,21)]
-        rows.append(dict(rows[0],target_build_valid=False,sandbox_tti_ms=9999))
+        rows=[dict(sandbox_status='success',openclaw_ready_status='success',tti_total_ms=n,target_build_valid=True,create_ms=1,status='success',cleanup_error='') for n in range(1,21)]
+        rows.append(dict(rows[0],target_build_valid=False,tti_total_ms=9999))
         stats=core.statistics_for(rows)
-        self.assertEqual(stats['p50'],10.5);self.assertEqual(stats['p95'],19);self.assertEqual(stats['first_command_success_rate'],100)
+        self.assertEqual(stats['p50'],10);self.assertEqual(stats['p95'],19);self.assertEqual(stats['first_command_success_rate'],100)

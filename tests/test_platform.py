@@ -50,6 +50,21 @@ class Clock:
     def monotonic(self): return self.value
 
 
+class ProbeClock(Clock):
+    """Independent fake clock progression for the two parallel probes."""
+    def __init__(self):
+        self.local = threading.local()
+        super().__init__()
+
+    @property
+    def value(self):
+        return self.local.value
+
+    @value.setter
+    def value(self, value):
+        self.local.value = value
+
+
 class Event:
     def __init__(self, clock): self.clock, self.stopped = clock, False
     def wait(self, seconds): self.clock.value += seconds; return self.stopped
@@ -69,7 +84,7 @@ class MeasurementTests(unittest.TestCase):
     def run_round(self, responses=None, delay=.1, config=None, cleanup_error=None,
                   create_error=None, actual_bid=BID, cancel_on_create=False, command_code=0, command_stdout=None, command_delay=0,
                   command_calls=None):
-        clock, ctx = Clock(), session()
+        clock, ctx = ProbeClock(), session()
         cfg = config or tti_config()
         job = core.Job(ctx, "tti", cfg)
         job.cancel = Event(clock)
@@ -112,7 +127,13 @@ class MeasurementTests(unittest.TestCase):
             clock.value += 7
             return {"buildID": actual_bid}, {}
         cloud.request = detail
-        with patch.object(core, "time", clock), patch.object(core, "Sandbox", SimpleNamespace(create=create)), patch.object(core.httpx, "Client", HTTP), patch.object(core, "health_get", side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
+        measure_health = core.measure_health_sync
+
+        def measure(job, cloud, config, sdk, start, create_end, deadline):
+            clock.value = create_end
+            return measure_health(job, cloud, config, sdk, start, create_end, deadline)
+
+        with patch.object(core, "measure_health_sync", side_effect=measure), patch.object(core, "time", clock), patch.object(core, "Sandbox", SimpleNamespace(create=create)), patch.object(core.httpx, "Client", HTTP), patch.object(core, "health_get", side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
             result = core.tti_round(job, cloud, cfg, 1)
         return result, job, killed, calls
 
@@ -127,7 +148,7 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(row["sandbox_status"], "success")
         self.assertEqual(len(killed), 1)
         stats = core.statistics_for([row])
-        self.assertEqual(stats["sandbox_tti_success_rate"], 100)
+        self.assertEqual(stats["envd_success_rate"], 100)
         self.assertEqual(stats["openclaw_ready_success_rate"], 0)
         self.assertEqual(stats["round_success_rate"], 0)
 
@@ -145,7 +166,13 @@ class MeasurementTests(unittest.TestCase):
 
     def test_timing_excludes_client_init_validation_and_cleanup(self):
         row, _, killed, calls = self.run_round()
-        self.assertEqual((row["status"], row["create_ms"], row["tti_ms"]), ("success", 200, 300))
+        self.assertEqual(row["status"], "success")
+        self.assertAlmostEqual(row["create_ms"], 200)
+        self.assertAlmostEqual(row["tti_total_ms"], 300)
+        self.assertAlmostEqual(row["app_ready_ms"], 100)
+        self.assertAlmostEqual(row["openclaw_ready_ms"], 100)
+        self.assertAlmostEqual(row["envd_ms"], 0)
+        self.assertAlmostEqual(row["tti_total_ms"], row["create_ms"] + row["app_ready_ms"])
         self.assertEqual(row["actual_build_id"], BID)
         self.assertEqual(len(killed), 1)
         self.assertNotIn("port", calls[0])
@@ -154,11 +181,11 @@ class MeasurementTests(unittest.TestCase):
     def test_not_ready_200_false_is_retried(self):
         row, *_ = self.run_round([(200, {"ok": False}), (200, {"ok": True})])
         self.assertEqual(row["status"], "success")
-        self.assertEqual(row["tti_ms"], 600)
+        self.assertAlmostEqual(row["tti_ms"], 600)
 
     def test_non_object_json_is_not_healthy(self):
         row, *_ = self.run_round([(200, ["ok"]), (200, {"ok": True})])
-        self.assertEqual(row["tti_ms"], 600)
+        self.assertAlmostEqual(row["tti_ms"], 600)
 
     def test_response_after_deadline_is_not_success(self):
         row, _, killed, _ = self.run_round(delay=61)
@@ -196,7 +223,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(len(killed), 1)
         row, *_ = self.run_round(delay=61)
         self.assertEqual(row["sandbox_status"], "success")
-        self.assertEqual(row["sandbox_tti_ms"], 200)
+        self.assertAlmostEqual(row["sandbox_tti_ms"], 200)
         self.assertEqual(row["openclaw_ready_ms"], "")
         self.assertEqual(row["interactive_status"], "not_tested")
 
@@ -264,12 +291,12 @@ class DiagnosticTests(unittest.TestCase):
                 sdk.commands = SimpleNamespace(run=command)
                 sdk.kill = lambda **kwargs: killed.append(n)
                 return sdk
-            with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core.Sandbox, "create", side_effect=create), patch.object(core, "health_get", return_value=httpx.Response(200, json={"ok": True})):
-                with self.assertRaisesRegex(RuntimeError, "部分轮次失败"):
-                    core.work_tti(job, FakeCloud(ctx), cfg)
+            with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core, "warmup_sync"), patch.object(core.Sandbox, "create", side_effect=create), patch.object(core, "health_get", return_value=httpx.Response(200, json={"ok": True})):
+                core.work_tti(job, FakeCloud(ctx), cfg)
             self.assertEqual(sorted(calls), [0, 1])
             self.assertEqual(sorted(killed), [0, 1])
-            failed = next(r for r in job.rows if r["status"] == "failed")
+            failed = next(r for r in job.rows if r["sandbox_status"] == "failed")
+            self.assertEqual(failed["openclaw_ready_status"], "success")
             self.assertEqual(failed["failure_stage"], "command")
             self.assertIn("RuntimeError", failed["exception_traceback"])
             self.assertNotIn("secret-", json.dumps(job.public()))
@@ -332,9 +359,10 @@ class ParallelTTITests(unittest.TestCase):
             row = dict.fromkeys(core.CSV_FIELDS, "")
             row.update(round=number, started_at=core.now(), template_id=TID, build_id=BID,
                        sandbox_id=f"sandbox-{number}", status="success",
-                       create_ms=9, tti_ms=20, sandbox_status="success", sandbox_tti_ms=10, target_build_valid=True)
+                       create_ms=9, tti_ms=20, sandbox_status="success", sandbox_tti_ms=10, target_build_valid=True,
+                       openclaw_ready_status="success", tti_total_ms=20)
             return row
-        with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core, "tti_round", side_effect=fake_round):
+        with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core, "warmup_sync"), patch.object(core, "tti_round", side_effect=fake_round):
             core.work_tti(job, FakeCloud(ctx), cfg)
             with (Path(folder)/f"tti_{job.id}.csv").open(encoding="utf-8-sig") as stream:
                 saved = list(csv.DictReader(stream))
@@ -371,7 +399,7 @@ class ParallelTTITests(unittest.TestCase):
                     time.sleep(.001)
                 row["status"] = "cancelled" if job.cancel.is_set() else "success"
             return row
-        with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core, "tti_round", side_effect=fake_round):
+        with tempfile.TemporaryDirectory() as folder, patch.object(core, "RESULTS", Path(folder)), patch.object(core, "warmup_sync"), patch.object(core, "tti_round", side_effect=fake_round):
             with self.assertRaisesRegex(RuntimeError, "清理失败"):
                 core.work_tti(job, FakeCloud(ctx), cfg)
             with (Path(folder)/f"tti_{job.id}.csv").open(encoding="utf-8-sig") as stream:
@@ -452,7 +480,7 @@ class LogicTests(unittest.TestCase):
         ctx=session();cfg=tti_config();job=core.Job(ctx,"tti",cfg)
         row=dict.fromkeys(core.CSV_FIELDS,"")
         row.update(round=1,status="failed",error="application failed",sandbox_id=SID,cleanup_error="cleanup failed")
-        with tempfile.TemporaryDirectory() as folder, patch.object(core,"RESULTS",Path(folder)), patch.object(core,"tti_round",return_value=row) as one:
+        with tempfile.TemporaryDirectory() as folder, patch.object(core,"RESULTS",Path(folder)), patch.object(core,"warmup_sync"), patch.object(core,"tti_round",return_value=row) as one:
             with self.assertRaisesRegex(RuntimeError,"清理失败"): core.work_tti(job,FakeCloud(ctx),cfg)
             self.assertEqual(one.call_count,1)
             with (Path(folder)/f"tti_{job.id}.csv").open(encoding="utf-8-sig") as stream:
@@ -460,12 +488,12 @@ class LogicTests(unittest.TestCase):
             self.assertEqual(saved[0]["status"],"failed")
 
     def test_statistics_failure_denominator_and_small_sample_p95(self):
-        rows=[{"sandbox_status":"success","sandbox_tti_ms":10,"cleanup_error":""},{"status":"failed","tti_ms":"","cleanup_error":""}]
+        rows=[{"openclaw_ready_status":"success","tti_total_ms":10,"cleanup_error":""},{"status":"failed","tti_ms":"","cleanup_error":""}]
         result=core.statistics_for(rows)
         self.assertEqual(result["success_rate"],50)
         self.assertEqual(result["mean"],10)
         self.assertIsNone(result["p95"])
-        rows=[{"sandbox_status":"success","sandbox_tti_ms":i,"cleanup_error":""} for i in range(1,21)]
+        rows=[{"openclaw_ready_status":"success","tti_total_ms":i,"cleanup_error":""} for i in range(1,21)]
         self.assertEqual(core.statistics_for(rows)["p95"],19)
 
     def test_report_secrets_and_html_escaped(self):
@@ -707,13 +735,27 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(measured['status'],'succeeded',measured.get('error'))
             self.assertEqual(measured['stats']['success'],3)
             self.assertEqual(len(set(http_calls)),3)
-            self.assertEqual([s.killed for s in sdk_instances],[0,1,1,1])
-            for ext in ('csv','md','html'):
-                report=self.client.get(f"/api/reports/{measured['id']}.{ext}")
-                self.assertEqual(report.status_code,200)
-                self.assertNotIn(KEY,report.text)
-                self.assertNotIn('integration-traffic-token',report.text)
-                self.assertNotIn('integration-app-token',report.text)
+            self.assertEqual([s.killed for s in sdk_instances], [0, 1, 1, 1, 1])
+            self.assertEqual(measured["result"]["warmup"]["status"], "success")
+            self.assertNotIn(measured["result"]["warmup"]["sandbox_id"], [r["sandbox_id"] for r in measured["rows"]])
+            reports = {}
+            for ext in ("csv", "summary.csv", "details.csv", "md", "html"):
+                report = self.client.get(f"/api/reports/{measured['id']}.{ext}")
+                self.assertEqual(report.status_code, 200)
+                self.assertNotIn(KEY, report.text)
+                self.assertNotIn("integration-traffic-token", report.text)
+                self.assertNotIn("integration-app-token", report.text)
+                reports[ext] = report.text
+            self.assertEqual(reports["csv"], reports["summary.csv"])
+            summary = {r["metric"]: r for r in csv.DictReader(io.StringIO(reports["summary.csv"].lstrip("\ufeff")))}
+            self.assertEqual(set(summary), {"create", "healthz_wait", "e2e_measured"})
+            self.assertTrue(all(r["Count"] == r["Valid_Count"] == "3" for r in summary.values()))
+            details = list(csv.DictReader(io.StringIO(reports["details.csv"].lstrip("\ufeff"))))
+            self.assertEqual([r["sandbox_id"] for r in details], [r["sandbox_id"] for r in measured["rows"]])
+            for row in details:
+                self.assertAlmostEqual(float(row["sandbox_tti_ms"]), float(row["create_ms"]) + float(row["envd_ms"]))
+                self.assertEqual(row["app_ready_ms"], row["openclaw_ready_ms"])
+                self.assertAlmostEqual(float(row["tti_total_ms"]), float(row["create_ms"]) + float(row["app_ready_ms"]))
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"delete"}).status_code,200)
             self.assertEqual(sdk_instances[0].killed,1)
             self.assertIn(('POST',f'/v2/templates/{TID}/builds/{BID}'),[(m,p) for m,p,_ in cloud_calls])

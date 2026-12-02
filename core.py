@@ -628,34 +628,83 @@ def merge_health(row, health):
     else:row["status"]="success" if health.get("status")=="success" else "failed"
 
 
-def warmup_sync(job,cloud,config):
-    record={"status":"running","operation":"Create + Kill; includes cloud path warmup","started_at":now()}
-    record["transport_scope"]="SDK-managed cached transport for matching configuration; client wrappers and TCP/TLS connection reuse are not guaranteed"
-    job.result["warmup"]=record;job.log("预热开始：独立 Create + Kill，不计入正式样本")
-    sdk=None
+def begin_warmup(job, count):
     job.check_cancel()
-    try:
-        sdk=Sandbox.create(template=config["template_id"],timeout=180,**dict(cloud.settings.sdk_options(),request_timeout=config["ready_timeout"]))
-        record["sandbox_id"]=sdk.sandbox_id
-        job.session.remember(sdk.traffic_access_token,sdk._envd_access_token)
-        job.log("预热 Create 成功")
-    except Exception as exc:
-        record.update(status="failed",resource_state="UNKNOWN_RESOURCE_STATE",error=job.session.clean(str(exc)))
-        job.log("预热失败，正式测试未开始")
-        raise
-    finally:
-        if sdk is not None:
-            try:
-                sdk.kill(request_timeout=15)
-                record["cleanup_success"]=True;job.log("预热 Kill 成功")
-            except Exception as exc:
-                record.update(status="failed",cleanup_success=False,error=job.session.clean(str(exc)))
-                remember_sandbox(job.session,sdk,config["template_id"],config["build_id"],cloud.settings)
-                job.log("预热清理失败，停止正式测试")
-                raise
-    record.update(status="success",finished_at=now())
-    job.log("预热结束，预热实例已清理")
+    record = {
+        "status": "running",
+        "operation": "Create + Kill; warms SDK management requests",
+        "transport_scope": "SDK-managed transport; TCP/TLS connection reuse is not guaranteed",
+        "started_at": now(),
+        "planned_count": count,
+    }
+    job.result["warmup"] = record
+    job.log(f"预热开始：并发创建 {count} 台沙箱，清理后开始正式测量")
+    return record
+
+
+def warmup_created(job, record, outcomes):
+    created = [sdk for sdk in outcomes if not isinstance(sdk, BaseException)]
+    record["sandbox_ids"] = [sdk.sandbox_id for sdk in created]
+    record["created_count"] = len(created)
+    if len(created) == 1:
+        record["sandbox_id"] = created[0].sandbox_id
+    record["create_errors"] = [
+        job.session.clean(str(exc) or type(exc).__name__)
+        for exc in outcomes if isinstance(exc, BaseException) and not isinstance(exc, Cancelled)
+    ]
+    if record["create_errors"]:
+        record["resource_state"] = "UNKNOWN_RESOURCE_STATE"
+    job.log(f"预热创建已返回 {len(created)} 台，开始清理")
+    return created
+
+
+def finish_warmup(job, record, created, outcomes):
+    failures = [
+        {"sandbox_id": sdk.sandbox_id, "error": job.session.clean(str(exc) or type(exc).__name__)}
+        for sdk, exc in zip(created, outcomes) if isinstance(exc, BaseException)
+    ]
+    if failures:
+        job.result.setdefault("residual_sandbox_ids", []).extend(item["sandbox_id"] for item in failures)
+    record.update(cleaned_count=len(created) - len(failures), cleanup_success=not failures,
+                  cleanup_errors=failures, finished_at=now())
+    if failures or record["create_errors"]:
+        record["status"] = "failed"
+        error = (f"预热清理失败，残留实例 {failures[0]['sandbox_id']}：{failures[0]['error']}" if failures
+                 else f"预热创建失败：{record['create_errors'][0]}")
+        record["error"] = error
+        raise RuntimeError(error)
+    record["status"] = "cancelled" if job.cancel.is_set() else "success"
+    job.log(f"预热收尾完成，已清理 {record['cleaned_count']} 台沙箱")
     job.check_cancel()
+
+
+def warmup_sync(job, cloud, config):
+    count = config.get("concurrency", 1) if config.get("mode") == "parallel" else 1
+    record = begin_warmup(job, count)
+    options = dict(cloud.settings.sdk_options(), request_timeout=config["ready_timeout"])
+    gate = threading.Barrier(count, timeout=min(30, config["ready_timeout"]))
+
+    def create(_):
+        try:
+            gate.wait()
+            job.check_cancel()
+            sdk = Sandbox.create(template=config["template_id"], timeout=180, **options)
+        except Exception as exc:
+            return exc
+        job.session.remember(sdk.traffic_access_token, sdk._envd_access_token)
+        return sdk
+
+    def kill(sdk):
+        try:
+            sdk.kill(request_timeout=15)
+        except Exception as exc:
+            remember_sandbox(job.session, sdk, config["template_id"], config["build_id"], cloud.settings)
+            return exc
+
+    with ThreadPoolExecutor(max_workers=count, thread_name_prefix="tti-warmup") as pool:
+        created = warmup_created(job, record, list(pool.map(create, range(count))))
+        outcomes = list(pool.map(kill, created))
+    finish_warmup(job, record, created, outcomes)
 
 
 def measure_health_sync(job, cloud, config, sdk, start, create_end, deadline):
@@ -686,7 +735,7 @@ def measure_health_sync(job, cloud, config, sdk, start, create_end, deadline):
                     row["tti_total_ms"] = (received-start)*1000
                     row["health_ready_monotonic"] = received
                     row["tti_ms"] = row["tti_total_ms"]
-                    row.update(openclaw_ready_ms=row["tti_ms"], openclaw_ready_status="success")
+                    row.update(openclaw_ready_ms=row["app_ready_ms"], openclaw_ready_status="success")
                     row["status"] = "success"
                     row["application_ready_at"] = now()
                     break
@@ -812,7 +861,8 @@ def tti_round(job, cloud, config, number):
                 validate_command(result, marker, received, deadline)
                 if config.get("diagnostic") == "wave_burst": row["first_command_status"] = "success"
                 row["command_ready_at"] = now()
-                row.update(sandbox_status="success", envd_ms=(received-start)*1000)
+                row.update(sandbox_status="success", envd_ms=(received - create_end) * 1000,
+                           sandbox_tti_ms=(received - start) * 1000)
                 job.check_cancel()
             else:
                 row.update(sandbox_status="disabled",envd_ms="Disabled",sandbox_tti_ms="")
@@ -1207,7 +1257,7 @@ def report_markdown(job):
         f"- 执行轮数：{cfg.get('rounds', '历史未记录')}；计划总台数：{cfg.get('runs')}；已记录：{stats['attempted']}；TTI有效成功：{stats['success']}",
         f"- 批次总耗时：{fmt(data['result'].get('batch_elapsed_ms'))} ms（包括实例清理）", "",
         "## 测量口径", "",
-        "TTI = 从 Create 请求开始到 /healthz 首次 HTTP 200 且 JSON ok=true（T2−T0）；应用就绪 = T2−T1。envd 为独立诊断，不参与 TTI。历史未知口径字段不用于推算 TTI。",
+        "TTI = 从 Create 请求开始到 /healthz 首次 HTTP 200 且 JSON ok=true（T2−T0）；应用就绪 = T2−T1，envd = Tenvd−T1。envd 为独立诊断，不参与 TTI。历史未知口径字段不用于推算 TTI。",
         "包含 SDK、网关网络、认证和轮询等待；不包含客户端初始化、模板构建、销毁、浏览器配对或模型首字延迟。", 
         "WebSocket 认证成功且包含设备配对的 Interactive TTI 尚未接入，本次不得作为该口径的测量结果。",
         "每轮新建实例，但不保证云端冷启动。每轮检查当前默认快照，并在计时结束后核对实例实际 buildID。", "",
@@ -1229,7 +1279,7 @@ def report_markdown(job):
         lines.append(f"| {row['round']} | {row['status']} | {row['create_ms']} | {row.get('envd_ms', 'N/A')} | {row.get('app_ready_ms', 'N/A')} | {row.get('tti_total_ms', 'N/A')} | {row['sandbox_id']} |")
     lines.append(f"创建成功率：{stats['create_success_rate']}%；命令成功率：{stats['first_command_success_rate']}%")
     for row in data["rows"]:
-        lines.append(f"- #{row['round']} Sandbox: {row.get('sandbox_status', 'not_tested')}; OpenClaw Ready: {row.get('tti_total_ms', 'N/A')} ms ({row.get('openclaw_ready_status', 'legacy')}); Interactive: {row.get('interactive_status', 'not_tested')}")
+        lines.append(f"- #{row['round']} Sandbox: {row.get('sandbox_status', 'not_tested')}; OpenClaw Ready: {row.get('app_ready_ms', 'N/A')} ms ({row.get('openclaw_ready_status', 'legacy')}); Interactive: {row.get('interactive_status', 'not_tested')}")
     lines.extend(["", "## 请求区间（同进程单调时钟，秒）", "", "| 轮次 | 实例标识 | 阶段 | 边界 | 精确时间 | 单调时钟 |", "| --- | --- | --- | --- | --- | --- |"])
     for row in data["rows"]:
         for event in json.loads(row.get("timeline") or "[]"):
@@ -1282,7 +1332,7 @@ def report_html(job):
 <style>body{{max-width:1040px;margin:52px auto;padding:0 28px;color:#213d30;font:14px/1.8 system-ui;background:#fff}}.eyebrow{{font-size:10px;letter-spacing:2px;color:#819a74}}h1{{font-size:32px;line-height:1.3;margin:12px 0}}h2{{font-size:19px;margin:30px 0 15px}}.sub{{color:#8d9d83;font-size:12px}}.line{{height:3px;background:#168564;margin:28px 0}}.stats{{display:grid;grid-template-columns:repeat(5,1fr);gap:15px}}article{{background:#f1f6ec;border:1px solid #dde8d4;border-radius:9px;padding:19px}}article small{{font-size:11px;color:#849a74}}article strong{{display:block;font-size:25px;font-weight:550}}table{{width:100%;border-collapse:collapse;font-size:12px}}td,th{{padding:12px;text-align:left;border-bottom:1px solid #e1e9d8;overflow-wrap:anywhere}}th{{background:#f2f6ec;color:#839a73;font-weight:500}}.id{{font-size:10px;font-family:monospace}}.context td:first-child{{width:150px;color:#879d76}}.bar{{display:flex;align-items:center;gap:12px;font-size:11px;margin:11px 0}}.bar span{{width:30px}}.bar>div{{flex:1;background:#f1f5eb;border-radius:4px;overflow:hidden}}.bar i{{display:block;height:19px;min-width:1px;background:#228760;border-radius:4px}}.bar b{{width:100px;font-size:10px;font-weight:500}}.note{{background:#f5f8f0;border-left:3px solid #81a66c;padding:14px 18px;font-size:12px;color:#7b916b}}li{{margin:7px 0;overflow-wrap:anywhere}}footer{{font-size:10px;color:#a1b094;border-top:1px solid #e1e9d8;margin-top:30px;padding-top:15px}}@media print{{body{{margin:10px;max-width:none}}article,table,.note{{break-inside:avoid}}}}@media(max-width:650px){{body{{padding:0 17px;margin:30px auto}}.stats{{grid-template-columns:1fr 1fr}}.id{{font-size:8px}}td,th{{padding:8px}}h1{{font-size:26px}}}}</style></head><body>
 <div class="eyebrow">AGENTSPHERE LAB / TEST REPORT</div><h1>OpenClaw 沙箱 TTI 测试报告</h1><p class="sub">{e(data["started_at"])} — {e(data["finished_at"] or "进行中")} · 状态 {e(data["status"])}</p><div class="line"></div>
 <div class="stats">{stats_cards}</div><p class="sub">模式：{e('并行' if cfg.get('mode') == 'parallel' else '串行')}（最大同时运行 {e(cfg.get('concurrency', 1))} 个） · 批次总耗时 {e(data['result'].get('batch_elapsed_ms'))} ms（包含清理） · 成功率 {e(stats["success_rate"])}% · 请求 {e(cfg.get("runs"))} 轮 · 清理失败 {stats["cleanup_failures"]} 轮。成功样本少于 20 时不提供 P95。</p>
-<h2>测量口径</h2><div class="note">端到端 TTI：Create 请求开始至 /healthz 首次 HTTP 200 且 JSON ok=true；应用就绪：Create 返回至该响应。envd 独立检测，不是 TTI 前置条件。历史未知计时口径不推算。包含 SDK、客户端网络、网关认证和轮询；不含模板构建、初始化客户端、额外快照核对、销毁、浏览器配对和模型首字延迟。设备配对 + WebSocket Interactive TTI 尚未实现，不能将本次结果冒充 Interactive TTI。每轮新建实例，不保证冷启动。</div>
+<h2>测量口径</h2><div class="note">端到端 TTI：Create 请求开始至 /healthz 首次 HTTP 200 且 JSON ok=true；应用就绪：Create 返回至健康响应。envd：Create 返回至首条命令验证通过。envd 独立检测，不是 TTI 前置条件。历史未知计时口径不推算。包含 SDK、客户端网络、网关认证和轮询；不含模板构建、初始化客户端、额外快照核对、销毁、浏览器配对和模型首字延迟。设备配对 + WebSocket Interactive TTI 尚未实现，不能将本次结果冒充 Interactive TTI。每轮新建实例，不保证冷启动。</div>
 <h2>环境与目标</h2><table class="context"><tbody><tr><td>任务 ID</td><td>{e(job.id)}</td></tr><tr><td>模板名称</td><td>{e(env.get("template_name"))}</td></tr><tr><td>模板 ID</td><td>{e(cfg.get("template_id"))}</td></tr><tr><td>所选快照 ID</td><td>{e(cfg.get("build_id"))}</td></tr><tr><td>规格</td><td>{e(env.get("cpu"))} vCPU / {e(env.get("memory_mb"))} MB</td></tr><tr><td>应用接口</td><td>{e(cfg.get("app_port"))}{e(cfg.get("health_path"))}</td></tr><tr><td>API 地址</td><td>{e(env.get("api_url"))}</td></tr><tr><td>SDK 版本</td><td>{e(json.dumps(env.get("versions", {}),ensure_ascii=False))}</td></tr></tbody></table>
 <h2>逐轮 TTI</h2>{bars or '<p class="sub">没有记录到测量样本。</p>'}
 <table><thead><tr><th>轮次</th><th>状态</th><th>创建 / ms</th><th>envd / ms</th><th>应用就绪 / ms</th><th>TTI total / ms</th><th>Sandbox ID</th></tr></thead><tbody>{records}</tbody></table>
@@ -1356,7 +1406,7 @@ def summary_markdown(job):
     cancelled=sum(r.get("status")=="cancelled" for r in records)
     return ["", "## 性能统计汇总（ms）", "",
         f"计划总台数 Count={rows[0]['Count']}；已记录={len(records)}；完整成功={successes}；失败（含清理失败）={failures}；取消={cancelled}。Valid_Count按各指标独立计算。",
-        "新记录：create=T1−T0；envd=Tenvd−T0；healthz_wait=T2−T1；e2e_measured=T2−T0=create+healthz_wait。envd与Healthz并行探测。旧记录缺少明确的新指标时显示 N/A，不从历史 tti_ms 或命令时间推算。",
+        "新记录：create=T1−T0；envd=Tenvd−T1；healthz_wait=T2−T1；e2e_measured=T2−T0=create+healthz_wait。envd与Healthz并行探测。旧记录缺少明确的新指标时显示 N/A，不从历史 tti_ms 或命令时间推算。",
         "|"+"|".join(SUMMARY_FIELDS)+"|", "|"+"|".join("---" for _ in SUMMARY_FIELDS)+"|",
         *["|"+"|".join(str(row[k]) for k in SUMMARY_FIELDS)+"|" for row in rows],
-        "", "### 独立预热（不计入正式样本）",json.dumps(data["result"].get("warmup",{"status":"not_recorded"}),ensure_ascii=False)]
+        "", "### 整批预热（不计入正式样本）",json.dumps(data["result"].get("warmup",{"status":"not_recorded"}),ensure_ascii=False)]
