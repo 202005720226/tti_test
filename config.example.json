@@ -3,6 +3,7 @@
   "sandbox_url": "",
   "gateway_id": "",
   "image": "",
+  "arch": "x86_64",
   "cpu": 2,
   "memory": 8192,
   "app_port": 18789,

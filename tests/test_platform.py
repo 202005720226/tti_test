@@ -415,6 +415,7 @@ class LogicTests(unittest.TestCase):
         cfg = core.build_config({"image": core.DEFAULTS["image"]}, core.Settings(KEY, sandbox_url="https://gateway.example.com", gateway_id=core.DEFAULTS["gateway_id"]))
         metadata, body = core.build_bodies(cfg)
         self.assertEqual(metadata["memoryMB"], 8192)
+        self.assertEqual(metadata["arch"], "x86_64")
         self.assertNotIn("observability", body)
         self.assertEqual(body["livenessProbe"]["probeHandler"]["httpGet"]["port"], 18789)
 
@@ -454,15 +455,21 @@ class LogicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"其他网关"): cloud.chosen_build(TID,BID)
 
     def test_build_calls_and_status_poll(self):
-        ctx=session();cfg=core.build_config({"image":core.DEFAULTS["image"]},ctx.settings)
+        ctx=session();cfg=core.build_config({"image":core.DEFAULTS["image"],"arch":"arm64"},ctx.settings)
         job=core.Job(ctx,"build",cfg)
         cloud=SimpleNamespace(templates=lambda:[], request=lambda *args:({"templateID":TID,"buildID":BID},{}),
                               status=lambda *args:{"status":"ready","logEntries":[{"message":"ready"}]})
         with patch.object(cloud,"request",wraps=cloud.request) as request:
             core.work_build(job,cloud,cfg)
         self.assertEqual(request.call_args_list[0].args[:2],("POST","/v3/templates"))
+        self.assertEqual(request.call_args_list[0].args[2]["arch"],"arm64")
+        self.assertNotIn("arch",request.call_args_list[1].args[2])
         self.assertEqual(request.call_args_list[1].args[1],f"/v2/templates/{TID}/builds/{BID}")
         self.assertEqual(job.result["status"],"ready")
+
+    def test_invalid_template_architecture_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "CPU 架构"):
+            core.build_config({"image": core.DEFAULTS["image"], "arch": "mips"}, session().settings)
 
     def test_duplicate_template_is_not_overwritten(self):
         ctx=session();cfg=core.build_config({"image":core.DEFAULTS["image"],"name":"openclaw-test"},ctx.settings)
@@ -507,6 +514,20 @@ class LogicTests(unittest.TestCase):
             self.assertNotIn("traffic-private-token",report)
         self.assertNotIn("<script>",core.report_html(job))
         self.assertIn("未包含",core.report_markdown(job))
+
+    def test_round_timings_in_reports_have_two_decimal_places(self):
+        ctx = session()
+        job = core.Job(ctx, "tti", tti_config())
+        row = dict.fromkeys(core.CSV_FIELDS, "")
+        row.update(round=1, status="success", create_ms=12, envd_ms=None,
+                   app_ready_ms=0, tti_total_ms=12.004, sandbox_id=SID)
+        job.rows.append(row)
+        self.assertIn("| 1 | success | 12.00 | — | 0.00 | 12.00 |", core.report_markdown(job))
+        html = core.report_html(job)
+        self.assertIn("<td>12.00</td><td>—</td><td>0.00</td><td>12.00</td>", html)
+        self.assertIn("<b>12.00 ms</b>", html)
+        detail = next(csv.DictReader(io.StringIO(core.report_detail_csv(job).lstrip("﻿"))))
+        self.assertEqual(detail["tti_total_ms"], "12.004")
 
     def test_no_secret_in_settings_repr_or_job_public(self):
         ctx=session()
@@ -734,7 +755,8 @@ class HTTPTests(unittest.TestCase):
                 measured=wait_for_job(result.json()['job']['id'])
             self.assertEqual(measured['status'],'succeeded',measured.get('error'))
             self.assertEqual(measured['stats']['success'],3)
-            self.assertEqual(len(set(http_calls)),3)
+            self.assertEqual(len(set(http_calls)), 4)
+            self.assertEqual(http_calls[0], measured["result"]["warmup"]["sandbox_id"])
             self.assertEqual([s.killed for s in sdk_instances], [0, 1, 1, 1, 1])
             self.assertEqual(measured["result"]["warmup"]["status"], "success")
             self.assertNotIn(measured["result"]["warmup"]["sandbox_id"], [r["sandbox_id"] for r in measured["rows"]])
@@ -750,6 +772,11 @@ class HTTPTests(unittest.TestCase):
             summary = {r["metric"]: r for r in csv.DictReader(io.StringIO(reports["summary.csv"].lstrip("\ufeff")))}
             self.assertEqual(set(summary), {"create", "healthz_wait", "e2e_measured"})
             self.assertTrue(all(r["Count"] == r["Valid_Count"] == "3" for r in summary.values()))
+            for row in summary.values():
+                for key in ("Min", "P50", "P99", "Max", "Mean"):
+                    self.assertRegex(row[key], r"^\d+\.\d{2}$")
+            self.assertIn(f"<td>{summary['create']['Mean']}</td>", reports["html"])
+            self.assertIn("|" + "|".join(summary["create"][key] for key in core.SUMMARY_FIELDS) + "|", reports["md"])
             details = list(csv.DictReader(io.StringIO(reports["details.csv"].lstrip("\ufeff"))))
             self.assertEqual([r["sandbox_id"] for r in details], [r["sandbox_id"] for r in measured["rows"]])
             for row in details:

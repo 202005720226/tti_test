@@ -3,15 +3,20 @@
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {csrf:'', connection:{connected:false}, templates:[], builds:[], selectedTemplate:'', selectedBuild:'',
-  jobs:[], sandboxes:[], templatePage:1, activeJob:'', notified:new Set(), polling:false, busy:false, actionPending:false, errors:0};
+  jobs:[], sandboxes:[], templatePage:1, activeJob:'', managingJobs:false, notified:new Set(), polling:false, busy:false, actionPending:false, errors:0};
 const pageNames = {overview:'工作台概览',templates:'模板与快照',sandboxes:'沙箱管理',tti:'TTI 性能测试',reports:'测试报告与 API'};
 const kindNames = {build:'创建模板 / 构建',start_build:'构建快照',sandbox:'创建沙箱',connect_sandbox:'连接沙箱',tti:'TTI 测试'};
 const statusNames = {ready:'Ready',succeeded:'已完成',running:'运行中',building:'构建中',waiting:'待构建',queued:'排队中',failed:'失败',error:'失败',cancelled:'已停止',cancelling:'停止中',deleted:'已销毁',unknown:'待确认',paused:'已暂停',pending:'检查待确认',warning:'已创建，检查待确认'};
 const active = job => ['queued','running','cancelling'].includes(job.status);
+const hiddenJobsKey = 'agentsphere-lab.hidden-activity-jobs';
+const hiddenJobIds = new Set();
+try {
+  for(const id of JSON.parse(sessionStorage.getItem(hiddenJobsKey) || '[]'))hiddenJobIds.add(id);
+} catch {}
 const hasWork = () => state.busy || state.jobs.some(active);
 const selectedTemplate = () => state.templates.find(t => t.id === state.selectedTemplate);
 const selectedBuild = () => state.builds.find(b => b.id === state.selectedBuild && b.selectable);
-const metric = value => value === null || value === undefined || value === '' ? '—' : Number(value).toLocaleString('zh-CN',{maximumFractionDigits:2});
+const metric = (value, minimumFractionDigits=0) => value === null || value === undefined || value === '' ? '—' : Number(value).toLocaleString('zh-CN',{minimumFractionDigits,maximumFractionDigits:2});
 const badge = status => `<span class="badge ${esc(Object.hasOwn(statusNames,status) ? status : 'unknown')}">${esc(statusNames[status] || status || '未知')}</span>`;
 let toastTimer;
 
@@ -133,7 +138,7 @@ function renderBuilds() {
 }
 
 function buildForm() {
-  return {image:$('build-image').value,name:$('build-name').value,cpu:Number($('build-cpu').value),memory:Number($('build-memory').value),gateway_id:$('gateway-id').value,
+  return {image:$('build-image').value,name:$('build-name').value,cpu:Number($('build-cpu').value),memory:Number($('build-memory').value),arch:$('build-arch').value,gateway_id:$('gateway-id').value,
     start_cmd:$('build-start').value,ready_cmd:$('build-ready').value,app_port:Number($('build-port').value),health_path:$('build-path').value,
     env_vars:$('build-env').value,enable_probe:$('build-probe').checked,build_now:$('build-now').checked};
 }
@@ -184,13 +189,13 @@ function renderTTI() {
   $('metric-tti-sub').textContent=`最近 ${s.attempted} 轮，成功 ${s.success} 轮`;
   $('tti-downloads').innerHTML=rows.length||job.finished_at?downloads(job):'';
   $('chart-subtitle').textContent=`${esc(job.config.diagnostic||'none')} · ${job.config.mode==='parallel'?'并行':'串行'} · 最大同时运行 ${job.config.concurrency||1} 个 · ${s.attempted}/${job.config.runs} 轮 · 批次总耗时 ${metric(job.result?.batch_elapsed_ms)} ms（含清理）`;
-  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms)}</td><td class="mono">${job.config.envd_enabled===false||r.envd_enabled===false||r.sandbox_status==='disabled'?'Disabled':metric(r.envd_ms)}</td><td class="mono">${metric(r.app_ready_ms)}</td><td class="mono">${metric(r.tti_total_ms)}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="empty-cell">正在等待第一轮结果……</td></tr>';
+  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms,2)}</td><td class="mono">${job.config.envd_enabled===false||r.envd_enabled===false||r.sandbox_status==='disabled'?'Disabled':metric(r.envd_ms,2)}</td><td class="mono">${metric(r.app_ready_ms,2)}</td><td class="mono">${metric(r.tti_total_ms,2)}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="empty-cell">正在等待第一轮结果……</td></tr>';
   if(!rows.length)return;
   const max=Math.max(1,...rows.flatMap(r=>[Number(r.create_ms)||0,Number(r.tti_total_ms)||0]))*1.2;
   const width=760,height=250,left=60,right=24,top=20,bottom=35,plotW=width-left-right,plotH=height-top-bottom,group=plotW/rows.length,bar=Math.max(1,Math.min(20,group*.26));
   let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="各轮创建耗时与 TTI，单位毫秒">`;
   for(let i=0;i<=4;i++){const y=top+plotH*i/4;svg+=`<line class="grid-line" x1="${left}" x2="${width-right}" y1="${y}" y2="${y}"/><text x="${left-10}" y="${y+3}" text-anchor="end">${Math.round(max*(1-i/4))}</text>`;}
-  rows.forEach((r,i)=>{const x=left+group*(i+.5);for(const [key,offset,cls] of [['create_ms',-bar-2,'bar-create'],['tti_total_ms',2,'bar-tti']]){const value=Number(r[key])||0,h=value/max*plotH;svg+=`<rect class="${cls}" x="${x+offset}" y="${top+plotH-h}" width="${bar}" height="${Math.max(h,value?1:0)}" rx="3"><title>第 ${r.round} 轮 ${key}：${value} ms</title></rect>`;}if(r.status!=='success')svg+=`<circle cx="${x}" cy="${top+plotH-3}" r="3" fill="#c57f67"/>`;if(rows.length<=30||i%Math.ceil(rows.length/20)===0)svg+=`<text x="${x}" y="${height-12}" text-anchor="middle">#${r.round}</text>`;});
+  rows.forEach((r,i)=>{const x=left+group*(i+.5);for(const [key,offset,cls] of [['create_ms',-bar-2,'bar-create'],['tti_total_ms',2,'bar-tti']]){const value=Number(r[key])||0,h=value/max*plotH;svg+=`<rect class="${cls}" x="${x+offset}" y="${top+plotH-h}" width="${bar}" height="${Math.max(h,value?1:0)}" rx="3"><title>第 ${r.round} 轮 ${key}：${metric(r[key],2)} ms</title></rect>`;}if(r.status!=='success')svg+=`<circle cx="${x}" cy="${top+plotH-3}" r="3" fill="#c57f67"/>`;if(rows.length<=30||i%Math.ceil(rows.length/20)===0)svg+=`<text x="${x}" y="${height-12}" text-anchor="middle">#${r.round}</text>`;});
   $('tti-chart').innerHTML=svg+'</svg>';
 }
 
@@ -200,13 +205,35 @@ function renderReports() {
   $('report-list').innerHTML=jobs.map(j=>`<article class="card report-card"><div class="report-icon"><svg><use href="#i-file"/></svg></div><div><h3>OpenClaw ${esc(j.config.diagnostic||'none')} 沙箱 TTI 报告 ${badge(j.status)}</h3><p>${esc(new Date(j.started_at).toLocaleString('zh-CN'))} · ${j.config.mode==='parallel'?'并行 '+j.config.concurrency:'串行'} · 成功 ${j.stats.success}/${j.stats.attempted} 轮 · 平均 ${metric(j.stats.mean)} ms · P99 ${j.stats.p99==null?'N/A':metric(j.stats.p99)+' ms'}</p><p>模板 ${esc(j.config.template_id)}</p></div><div class="download-actions">${downloads(j)}</div></article>`).join('');
 }
 
+function dismissFinishedJobs(id) {
+  for(const job of state.jobs)if(!active(job)&&(!id||job.id===id))hiddenJobIds.add(job.id);
+  try { sessionStorage.setItem(hiddenJobsKey,JSON.stringify([...hiddenJobIds])); } catch {}
+  renderJobs();
+}
+
 function renderJobs() {
-  $('job-count').textContent=`${state.jobs.length} 个任务`;
+  const visibleJobs=state.jobs.filter(job=>active(job)||!hiddenJobIds.has(job.id));
+  let job=visibleJobs.find(job=>job.id===state.activeJob);
+  if(!job)job=visibleJobs[0];
+  state.activeJob=job?.id||'';
+  $('job-count').textContent=`${visibleJobs.length} 个任务`;
+  const canDismiss=visibleJobs.some(job=>!active(job));
+  if(!canDismiss)state.managingJobs=false;
+  const manage=$('manage-jobs');
+  manage.disabled=!canDismiss;
+  manage.setAttribute('aria-pressed',String(state.managingJobs));
+  $('clear-all-jobs').hidden=!state.managingJobs;
   const busy=state.jobs.some(active);$('activity-dot').classList.toggle('busy',busy);
   $('activity-hint').textContent=busy?'后台任务进行中；关闭网页不等于取消任务。':'后台任务、构建日志和测试进度会显示在这里。';
-  $('job-list').innerHTML=state.jobs.length?state.jobs.slice(0,12).map(j=>`<button class="job-chip ${j.id===state.activeJob?'selected':''}" data-job="${j.id}">${esc(kindNames[j.kind]||j.kind)} ${badge(j.result?.warning?'warning':j.status)}</button>`).join(''):'<div class="activity-empty">还没有任务。准备好后，从创建模板或查询环境开始。</div>';
-  if(!state.activeJob&&state.jobs.length)state.activeJob=state.jobs[0].id;
-  const job=state.jobs.find(j=>j.id===state.activeJob);$('job-detail').hidden=!job;if(!job)return;
+  const markup=visibleJobs.length?visibleJobs.map(j=>{
+    const id=esc(j.id), shortId=esc(j.id.slice(0,8));
+    const reference=state.managingJobs?`<small class="job-ref">${shortId}</small>`:'';
+    const remove=state.managingJobs&&!active(j)?`<button type="button" class="icon-btn job-remove" data-dismiss-job="${id}" title="移除任务 ${shortId}" aria-label="移除任务 ${shortId}">×</button>`:'';
+    return `<span class="job-entry"><button type="button" class="job-chip ${j.id===state.activeJob?'selected':''}" data-job="${id}">${esc(kindNames[j.kind]||j.kind)} ${badge(j.result?.warning?'warning':j.status)}${reference}</button>${remove}</span>`;
+  }).join(''):'<div class="activity-empty">暂无任务动态。</div>';
+  const list=$('job-list');
+  if(list.innerHTML!==markup)list.innerHTML=markup;
+  $('job-detail').hidden=!job;if(!job)return;
   $('job-detail-title').textContent=`${kindNames[job.kind]} · ${job.result?.warning?'实例已保留，检查待确认':statusNames[job.status]||job.status} · ${job.id.slice(0,8)}`;
   $('job-progress').style.width=`${job.status==='succeeded'?100:Math.max(4,job.completed/job.total*100)}%`;
   const logs=job.logs.map(log=>`[${log.time.slice(11,19)}] ${log.message}`).join('\n');
@@ -283,6 +310,7 @@ function bindEvents() {
       showTextDialog('构建日志',logText);
     });
     if(button.dataset.buildStart)return withButton(button,()=>startJob('start_build',{...buildForm(),template_id:state.selectedTemplate,build_id:button.dataset.buildStart}));
+    if(button.dataset.dismissJob){dismissFinishedJobs(button.dataset.dismissJob);return;}
     if(button.dataset.job){state.activeJob=button.dataset.job;renderJobs();return;}
     if(button.dataset.sandboxUse){$('terminal-sandbox').value=button.dataset.sandboxUse;controls();document.querySelector('.terminal-card').scrollIntoView({behavior:'smooth',block:'start'});return;}
     if(button.dataset.cloudConnect)return withButton(button,()=>startJob('connect_sandbox',{sandbox_id:button.dataset.cloudConnect}));
@@ -351,6 +379,8 @@ function bindEvents() {
   $('template-next').addEventListener('click',()=>{state.templatePage++;renderTemplates();});
   const syncEnvd=()=>{$('tti-envd-state').textContent=$('tti-envd').checked?'开启':'关闭';};
   $('tti-envd').addEventListener('change',syncEnvd);syncEnvd();
+  $('manage-jobs').addEventListener('click',()=>{state.managingJobs=!state.managingJobs;renderJobs();});
+  $('clear-all-jobs').addEventListener('click',()=>dismissFinishedJobs());
   $('cancel-job').addEventListener('click',()=>withButton($('cancel-job'),async()=>{if(state.activeJob)await api(`/api/jobs/${state.activeJob}/cancel`,{});await pollState();}));
   $('copy-pattern').addEventListener('click',()=>withButton($('copy-pattern'),()=>copy(accessData.pattern)));
   $('copy-gateway-token').addEventListener('click',()=>withButton($('copy-gateway-token'),()=>copy($('gateway-token-value').value)));
@@ -372,6 +402,9 @@ async function init() {
     const data=await api('/api/bootstrap');state.csrf=data.csrf;state.connection=data.connection;
     const d=data.defaults;
     $('api-url').value=data.connection.api_url;$('sandbox-url').value=data.connection.sandbox_url;$('gateway-id').value=data.connection.gateway_id;
+    const archSelect=$('build-arch');
+    archSelect.value=d.arch??'x86_64';
+    archSelect.querySelector('[value="arm64"]').disabled=!d.arch;
     for(const [id,key] of [['build-cpu','cpu'],['build-memory','memory'],['build-port','app_port'],['build-path','health_path'],['tti-port','app_port'],['tti-path','health_path'],['access-port','app_port'],['access-path','health_path'],['remote-user','user'],['remote-cwd','cwd'],['remote-config','config_path']])$(id).value=d[key];
     $('build-image').value=d.image;$('build-start').value=d.start_cmd;$('build-ready').value=d.ready_cmd;$('build-env').value=JSON.stringify(d.env_vars,null,2);
     controls();await pollState();if(state.connection.connected)await queryTemplates();

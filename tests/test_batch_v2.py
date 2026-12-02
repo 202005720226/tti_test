@@ -256,8 +256,19 @@ class BatchV2(unittest.TestCase):
                 return SimpleNamespace(sandbox_id=sid, traffic_access_token="fake",
                                        _envd_access_token="fake", kill=kill)
 
-            with patch.object(batch_async.AsyncSandbox, "create", side_effect=create):
-                warmup = asyncio.create_task(batch_async.warmup(job, FakeCloud(ctx), cfg))
+            class Client:
+                def __init__(self, **kw): pass
+                async def __aenter__(self): return self
+                async def __aexit__(self, *args): pass
+                async def get(self, url, **kw):
+                    if "/sandboxes/" not in url:
+                        raise AssertionError("Cancel should skip the health probe")
+                    return SimpleNamespace(json=lambda: {"buildID": BID}, raise_for_status=lambda: None)
+
+            with tempfile.TemporaryDirectory() as tmp, patch.object(core, "RESULTS", Path(tmp)), \
+                 patch.object(batch_async.AsyncSandbox, "create", side_effect=create), \
+                 patch.object(batch_async.httpx, "AsyncClient", Client):
+                warmup = asyncio.create_task(batch_async.run(job, FakeCloud(ctx), cfg))
                 await asyncio.wait_for(create_started.wait(), timeout=1)
                 warmup.cancel()
                 await asyncio.sleep(0)

@@ -196,58 +196,61 @@ async def _run(job, cloud, config):
             row["measurement_finished_monotonic"]=time.perf_counter()
         return job.session.clean(c.finalize_facts(row))
 
+    async def run_batch(health, offset, size):
+        nonlocal handles
+        job.check_cancel()
+        gate = asyncio.Barrier(size)
+        scheduled = c.now()
+        batch_start = time.perf_counter()
+        clock={"batch_started_monotonic":batch_start};handles={}
+        diagnostic_gate=asyncio.Barrier(size) if config.get("diagnostic") in ("parallel_delay","serial_create") else None
+        create_lock=asyncio.Lock()
+        async def cleanup(row):
+            sdk=handles.pop(row["round"],None)
+            if sdk is None:return
+            row.update(cleanup_started_at=c.now(),cleanup_started_monotonic=time.perf_counter())
+            try:
+                await sdk.kill(request_timeout=15);row["resource_state"]="DESTROYED"
+            except Exception as exc:
+                row.update(cleanup_error=job.session.clean(str(exc) or type(exc).__name__)[:1500],resource_state="CLEANUP_FAILED")
+                c.trace_failure(job,row,"cleanup",exc)
+                job.result.setdefault("residual_sandbox_ids",[]).append(sdk.sandbox_id)
+            finally:row.update(cleanup_finished_at=c.now(),cleanup_finished_monotonic=time.perf_counter())
+        tasks = [one(offset+i, gate, health, handles, diagnostic_gate, create_lock, clock)
+                 for i in range(1, size+1)]
+        rows = await drain_batch(job, asyncio.gather(*tasks, return_exceptions=True))
+        for row in rows:
+            if isinstance(row, BaseException):
+                raise row
+        clock["measurements_finished_monotonic"]=time.perf_counter()
+        clock["cleanup_started_monotonic"]=time.perf_counter()
+        cleanup_group=asyncio.gather(*(cleanup(row) for row in sorted(rows,key=lambda r:r.get("create_started_monotonic") or 0)))
+        await drain_batch(job, cleanup_group)
+        clock["cleanup_finished_monotonic"]=time.perf_counter()
+        for row in rows:c.finalize_facts(row)
+        return rows, clock, batch_start, scheduled
+
     c.RESULTS.mkdir(exist_ok=True);started=None;handles={}
     try:
         async with AsyncExitStack() as stack:
             verification=await stack.enter_async_context(
                 httpx.AsyncClient(follow_redirects=False)
             )
-            await warmup(job,cloud,config)
-            health=None
-            if config.get("connection_strategy")!="health_per_batch":
-                health=await stack.enter_async_context(httpx.AsyncClient(limits=limits,follow_redirects=False))
+            first_pool = await stack.enter_async_context(AsyncExitStack())
+            health = await first_pool.enter_async_context(httpx.AsyncClient(limits=limits, follow_redirects=False))
+            await warmup(job, min(workers, config["runs"]), lambda offset, size: run_batch(health, offset, size))
             started=time.perf_counter()
             with (c.RESULTS/f"tti_{job.id}.csv").open("x",encoding="utf-8-sig",newline="") as stream:
                 writer=csv.DictWriter(stream,fieldnames=c.CSV_FIELDS);writer.writeheader()
                 for offset in range(0,config["runs"],workers):
-                    job.check_cancel();size=min(workers,config["runs"]-offset);gate=asyncio.Barrier(size)
-                    scheduled=c.now();batch_start=time.perf_counter()
-                    clock={"batch_started_monotonic":batch_start};handles={}
-                    diagnostic_gate=asyncio.Barrier(size) if config.get("diagnostic") in ("parallel_delay","serial_create") else None
-                    create_lock=asyncio.Lock()
-                    async def measure(client):
-                        tasks=[asyncio.create_task(one(offset+i,gate,client,handles,diagnostic_gate,create_lock,clock)) for i in range(1,size+1)]
-                        group=asyncio.gather(*tasks)
-                        try:return await asyncio.shield(group)
-                        except asyncio.CancelledError:
-                            job.cancel.set()
-                            return await group
-                        finally:
-                            await asyncio.gather(*tasks,return_exceptions=True)
-                    async def cleanup(row):
-                        sdk=handles.pop(row["round"],None)
-                        if sdk is None:return
-                        row.update(cleanup_started_at=c.now(),cleanup_started_monotonic=time.perf_counter())
-                        try:
-                            await sdk.kill(request_timeout=15);row["resource_state"]="DESTROYED"
-                        except Exception as exc:
-                            row.update(cleanup_error=job.session.clean(str(exc))[:1500],resource_state="CLEANUP_FAILED")
-                            c.trace_failure(job,row,"cleanup",exc)
-                            job.result.setdefault("residual_sandbox_ids",[]).append(sdk.sandbox_id)
-                        finally:row.update(cleanup_finished_at=c.now(),cleanup_finished_monotonic=time.perf_counter())
-                    if config.get("connection_strategy") == "health_per_batch":
-                        async with httpx.AsyncClient(limits=limits,follow_redirects=False) as batch_health:
-                            rows=await measure(batch_health)
+                    size = min(workers, config["runs"] - offset)
+                    if config.get("connection_strategy") == "health_per_batch" and offset:
+                        async with httpx.AsyncClient(limits=limits, follow_redirects=False) as batch_health:
+                            rows, clock, batch_start, scheduled = await run_batch(batch_health, offset, size)
                     else:
-                        rows=await measure(health)
-                    clock["measurements_finished_monotonic"]=time.perf_counter()
-                    clock["cleanup_started_monotonic"]=time.perf_counter()
-                    cleanup_group=asyncio.gather(*(cleanup(row) for row in sorted(rows,key=lambda r:r.get("create_started_monotonic") or 0)))
-                    try:await asyncio.shield(cleanup_group)
-                    except asyncio.CancelledError:
-                        job.cancel.set();await cleanup_group
-                    clock["cleanup_finished_monotonic"]=time.perf_counter()
-                    for row in rows:c.finalize_facts(row)
+                        rows, clock, batch_start, scheduled = await run_batch(health, offset, size)
+                        if config.get("connection_strategy") == "health_per_batch":
+                            await first_pool.aclose()
                     stats=c.statistics_for(rows)
                     starts=[c.datetime.fromisoformat(r["create_request_started_at"]).timestamp() for r in rows if r.get("create_request_started_at")]
                     details=dict(round_id=offset//workers+1,planned_concurrency=size,actual_requests=len(starts),success=stats["success"],
@@ -317,31 +320,19 @@ async def run(job, cloud, config):
         observation["max_loop_lag_ms"]=max((s["lag_ms"] for s in observation["samples"]),default=None)
 
 
-async def warmup(job, cloud, config):
+async def drain_batch(job, group):
+    # Let requests already sent return so that acquired sandboxes can be cleaned up.
+    while True:
+        try:
+            return await asyncio.shield(group)
+        except asyncio.CancelledError:
+            job.cancel.set()
+            if group.cancelled():
+                raise
+
+
+async def warmup(job, size, run_batch):
     import core as c
-    count = config.get("concurrency", 1)
-    record = c.begin_warmup(job, count)
-    options = dict(cloud.settings.sdk_options(), request_timeout=config["ready_timeout"])
-
-    async def create():
-        job.check_cancel()
-        sdk = await AsyncSandbox.create(template=config["template_id"], timeout=180, **options)
-        job.session.remember(sdk.traffic_access_token, sdk._envd_access_token)
-        return sdk
-
-    async def drain(group):
-        # Requests already sent must finish so that returned IDs can be cleaned up.
-        while True:
-            try:
-                return await asyncio.shield(group)
-            except asyncio.CancelledError:
-                job.cancel.set()
-                if group.cancelled():
-                    raise
-
-    creates = await drain(asyncio.gather(*(create() for _ in range(count)), return_exceptions=True))
-    created = c.warmup_created(job, record, creates)
-    outcomes = await drain(asyncio.gather(
-        *(sdk.kill(request_timeout=15) for sdk in created), return_exceptions=True,
-    ))
-    c.finish_warmup(job, record, created, outcomes)
+    record = c.begin_warmup(job, size)
+    rows, _, _, _ = await run_batch(0, size)
+    c.finish_warmup(job, record, rows)

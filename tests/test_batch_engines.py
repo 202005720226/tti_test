@@ -47,14 +47,22 @@ class BatchTests(unittest.TestCase):
             slot = gate.wait()
             if slot == 0:
                 raise TimeoutError("simulated create timeout")
-            return SimpleNamespace(sandbox_id=str(slot), traffic_access_token="fake",
-                                   _envd_access_token="fake", kill=lambda **kw: killed.append(str(slot)))
+            return SimpleNamespace(
+                sandbox_id=str(slot), traffic_access_token="fake", _envd_access_token="fake",
+                kill=lambda **kw: killed.append(str(slot)),
+                commands=SimpleNamespace(run=lambda cmd, **kw: SimpleNamespace(exit_code=0, stdout=cmd.split("'")[1])),
+            )
 
-        with patch.object(core.Sandbox, "create", side_effect=create) as call:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "RESULTS", Path(tmp)), \
+             patch.object(core.Sandbox, "create", side_effect=create) as call, \
+             patch.object(core, "verify_build", return_value=BID), \
+             patch.object(core, "health_get", return_value=SimpleNamespace(status_code=200, json=lambda: {"ok": True})):
             with self.assertRaisesRegex(RuntimeError, "预热创建失败"):
-                core.warmup_sync(job, FakeCloud(ctx), cfg)
+                core.work_tti(job, FakeCloud(ctx), cfg)
         self.assertEqual(call.call_count, 3)
         self.assertCountEqual(killed, ["1", "2"])
+        self.assertEqual(job.result["warmup"]["health_success_count"], 2)
+        self.assertEqual(job.result["warmup"]["envd_success_count"], 2)
         self.assertEqual(job.result["warmup"]["resource_state"], "UNKNOWN_RESOURCE_STATE")
         self.assertTrue(job.result["warmup"]["cleanup_success"])
         self.assertEqual(job.rows, [])
@@ -89,6 +97,8 @@ class BatchTests(unittest.TestCase):
         warmup = job.result["warmup"]
         self.assertEqual((warmup["planned_count"], warmup["created_count"], warmup["cleaned_count"]), (5, 5, 5))
         self.assertCountEqual(warmup["sandbox_ids"], created[:5])
+        self.assertEqual(warmup["health_success_count"], 5)
+        self.assertEqual(warmup["envd_success_count"], 5)
         self.assertTrue(set(created[:5]).isdisjoint(r["sandbox_id"] for r in job.rows))
         self.assertEqual(core.statistics_for(job.rows)["success"],15)
 

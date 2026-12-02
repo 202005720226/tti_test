@@ -1,8 +1,17 @@
 """Actual localhost HTTP/1.1: client pooling, wall budgets and closure."""
 import asyncio,threading,time,unittest
+import json
+import os
+import tempfile
+import uuid
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import httpx
+import batch_async, core
 from batch_common import ApplicationHTTP,bounded_health_get
+from test_platform import BID, FakeCloud, session, tti_config
 
 class LocalHTTPV2(unittest.TestCase):
     def setUp(self):
@@ -14,10 +23,12 @@ class LocalHTTPV2(unittest.TestCase):
                 try:super().handle()
                 except (ConnectionAbortedError,ConnectionResetError):pass
             def do_GET(self):
-                events.append((self.client_address,self.headers.get("X-Identity"),time.perf_counter()))
+                identity = self.headers.get("X-Identity") or self.headers.get("E2b-Sandbox-Id")
+                events.append((self.client_address, identity, time.perf_counter()))
                 if self.path=="/slow":time.sleep(.1)
-                self.send_response(200);self.send_header("Content-Length","2");self.end_headers()
-                try:self.wfile.write(b"{}")
+                data = json.dumps({"ok": True, "buildID": BID}).encode()
+                self.send_response(200);self.send_header("Content-Length",str(len(data)));self.end_headers()
+                try:self.wfile.write(data)
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         self.server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -56,3 +67,51 @@ class LocalHTTPV2(unittest.TestCase):
                     await bounded_health_get(client,self.url+"/slow",{},.01)
         asyncio.run(run())
         self.assertFalse(pool.thread.is_alive())
+
+
+    def test_formal_first_batch_reuses_the_warmup_socket(self):
+        for engine in ("thread_pool", "async_io"):
+            for strategy in ("health_job_pool", "health_per_batch"):
+                with self.subTest(engine=engine, strategy=strategy):
+                    ctx = session()
+                    ctx.settings.api_url = ctx.settings.sandbox_url = self.url
+                    cfg = tti_config(runs=2, concurrency=1, execution_engine=engine,
+                                     connection_strategy=strategy, envd_enabled=False)
+                    job = core.Job(ctx, "tti", cfg)
+                    cloud = FakeCloud(ctx)
+
+                    def sandbox():
+                        return SimpleNamespace(
+                            sandbox_id=str(uuid.uuid4()), traffic_access_token="fake-traffic",
+                            _envd_access_token="fake-envd",
+                        )
+
+                    def sync_create(**kwargs):
+                        sdk = sandbox()
+                        sdk.kill = lambda **kw: True
+                        return sdk
+
+                    async def async_create(**kwargs):
+                        sdk = sandbox()
+
+                        async def kill(**kw):
+                            return True
+
+                        sdk.kill = kill
+                        return sdk
+
+                    with tempfile.TemporaryDirectory() as tmp, patch.object(core, "RESULTS", Path(tmp)), \
+                         patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}), \
+                         patch.object(core.Sandbox, "create", side_effect=sync_create), \
+                         patch.object(batch_async.AsyncSandbox, "create", side_effect=async_create):
+                        core.work_tti(job, cloud, cfg)
+
+                    warmup = job.result["warmup"]
+                    self.assertEqual(warmup["health_success_count"], 1)
+                    self.assertEqual(warmup["envd_success_count"], 0)
+                    ids = warmup["sandbox_ids"] + [row["sandbox_id"] for row in job.rows]
+                    self.assertEqual(len(ids), 3)
+                    peers = [peer for peer, sid, _ in self.events if sid in ids]
+                    self.assertEqual(len(peers), 3)
+                    self.assertEqual(peers[0], peers[1])
+                    self.assertEqual(peers[1] == peers[2], strategy == "health_job_pool")
