@@ -1265,6 +1265,16 @@ def report_timing_columns(config):
     return columns
 
 
+def report_warmup(job, warmup):
+    if job.config.get("envd_enabled", True):
+        return warmup
+    result = {key: value for key, value in warmup.items() if key != "envd_success_count"}
+    if "measurements" in result:
+        result["measurements"] = [{key: value for key, value in sample.items() if key != "envd_ms"}
+                                  for sample in result["measurements"]]
+    return result
+
+
 def report_markdown(job):
     data = job.public()
     cfg, stats = data["config"], data["stats"]
@@ -1348,7 +1358,10 @@ def report_markdown(job):
         "| 应用访问 | 入站网关 + E2b-Sandbox-Id/Port/Traffic-Access-Token、X-Access-Token |",
         "| envd 命令 / 文件 | sandbox.commands.run / sandbox.files.read |", "",
         "依据：本地 AgentSphere SDK 参考、产品介绍（E2B 兼容性说明）、用户指南与 OpenClaw 最佳实践。", ""])
-    lines.extend(["", "## 实验元数据（配置与运行观测分离）", "", json.dumps(data["result"].get("experiment_metadata", {}), ensure_ascii=False), "有效目标 TTI 排除目标未核实或不匹配样本；原始命令成功事实独立保留。执行中的 CSV 结束时间未知；任务结束后仅更新本任务 CSV，最终元数据同时保存于同任务 JSON。barrier_release_at 是各 worker 通过屏障的观测时间。"] )
+    metadata = data["result"].get("experiment_metadata", {})
+    if "warmup" in metadata:
+        metadata = dict(metadata, warmup=report_warmup(job, metadata["warmup"]))
+    lines.extend(["", "## 实验元数据（配置与运行观测分离）", "", json.dumps(metadata, ensure_ascii=False), "有效目标 TTI 排除目标未核实或不匹配样本；原始命令成功事实独立保留。执行中的 CSV 结束时间未知；任务结束后仅更新本任务 CSV，最终元数据同时保存于同任务 JSON。barrier_release_at 是各 worker 通过屏障的观测时间。"] )
     lines.extend(summary_markdown(job))
     if cfg.get("diagnostic") == "wave_burst": lines.extend(wave_report(data["rows"]))
     return "\n".join(lines)
@@ -1462,13 +1475,7 @@ def summary_markdown(job):
     successes=sum(r.get("status")=="success" and not r.get("cleanup_error") for r in records)
     failures=sum(r.get("status")=="failed" or bool(r.get("cleanup_error")) for r in records)
     cancelled=sum(r.get("status")=="cancelled" for r in records)
-    warmup = data["result"].get("warmup", {"status": "not_recorded"})
-    if not job.config.get("envd_enabled", True):
-        warmup = dict(warmup)
-        warmup.pop("envd_success_count", None)
-        if "measurements" in warmup:
-            warmup["measurements"] = [{key: value for key, value in sample.items() if key != "envd_ms"}
-                                       for sample in warmup["measurements"]]
+    warmup = report_warmup(job, data["result"].get("warmup", {"status": "not_recorded"}))
     return ["", "## 性能统计汇总（ms）", "",
         f"计划总台数 Count={rows[0]['Count']}；已记录={len(records)}；完整成功={successes}；失败（含清理失败）={failures}；取消={cancelled}。Valid_Count按各指标独立计算。",
         "新记录：create=T1−T0，healthz_wait=T2−T1，e2e_measured=T2−T0=create+healthz_wait。旧记录缺少明确的新指标时显示 N/A，不从历史 tti_ms 或命令时间推算。",

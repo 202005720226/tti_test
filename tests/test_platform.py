@@ -801,6 +801,8 @@ class HTTPTests(unittest.TestCase):
             for format in ("html", "md"):
                 self.assertNotIn("envd / ms", reports[format])
                 self.assertNotIn("命令成功率", reports[format])
+                self.assertNotIn("envd_success_count", reports[format])
+                self.assertNotIn("envd_ms", reports[format])
             self.assertNotIn("envd_ms", details[0])
             self.assertNotIn("command_attempts", details[0])
             for row in details:
