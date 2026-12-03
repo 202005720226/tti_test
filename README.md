@@ -4,6 +4,8 @@
 
 **首次接手先读本文；让 AI 帮忙时，再让它读 `AI_HANDOFF.md`。**
 
+版本变更和回归结果见 [更新记录](CHANGELOG.md)。
+
 ## 1. 接收者需要准备什么
 
 本地：
@@ -115,6 +117,8 @@ python3 -c "from shutil import copyfile; copyfile('config.example.json', 'config
 5. 点击“创建模板并构建”，在任务动态查看进度和日志。点击右上角的 × 进入管理模式，可逐条移除已结束的任务，或点「全部清除」一次移除。测试报告可在报告页查看。
 6. 点击“查询云端模板”，找到模板，再查询快照。Ready 表示该构建可用。
 
+西南－贵阳一实测仅接受 `x86_64`。选择 ARM64 时，创建模板接口返回 `AgentSphere.0203`。该区域请使用 x86_64 模板和 `linux/amd64` 镜像。
+
 当前 OpenClaw 预设：
 
 ```text
@@ -219,6 +223,7 @@ AgentSphere-Lab/
 ├── tests/                                     离线验证
 ├── docs/                                      随包参考文档
 ├── config.example.json                        非敏感配置示例
+├── CHANGELOG.md                               版本更新记录
 └── AI_HANDOFF.md                               AI 接手说明
 ```
 
@@ -246,7 +251,7 @@ envd 和健康检查在创建返回后独立执行，各自记录耗时和状态
 - 实验 A：选择“诊断：并行创建后延迟命令”，诊断延迟默认 1 秒。全部创建调用返回后，各实例等待指定延迟，再执行一次首条命令。
 - 实验 B：选择“诊断：串行创建后并行命令”。创建调用互斥；全部实例创建返回后放行首条命令，不额外应用实验 A 的延迟。
 
-用户点击开始会创建真实资源；本次开发验证只运行模拟离线测试。
+点击开始会创建真实资源。离线测试使用模拟云端服务。
 API 参数分别为 `diagnostic=parallel_delay` / `diagnostic=serial_create`，共同要求 `mode=parallel` 且 `runs=concurrency`，实验 A 使用 `diagnostic_delay=1`。
 恢复正式基准选择 `diagnostic=none`。每个作业和逐轮 CSV 均标记实验类型，独立汇总，不能把诊断值合并到正式 TTI 样本。
 Sandbox TTI 仍从该实例最初 Sandbox.create 发起计至首条命令成功；屏障等待、诊断延迟均计入，串行创建排队发生在该实例创建发起之前，不计入该实例 TTI。总截止时间不重置；诊断等待可能耗尽预算并产生真实失败。
