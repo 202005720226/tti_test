@@ -93,6 +93,8 @@ async def _run(job, cloud, config):
                     await pause(min(config["poll_interval"],max(0,deadline-time.perf_counter())))
             if row["status"]!="success":
                 row["health_stop_reason"]="deadline_exceeded" if time.perf_counter()>=deadline else "attempts_exhausted"
+                if row["health_attempts"] == 1 and failures.keys() & c.HEALTH_TIMEOUT_REASONS:
+                    row["health_stop_reason"] = next(iter(failures))
                 row["error"] = f"{row['health_stop_reason']}；总截止时间 {config['ready_timeout']} 秒；{last}"
         except (c.Cancelled,asyncio.CancelledError):row.update(status="cancelled",error="用户停止测试")
         except Exception as exc:

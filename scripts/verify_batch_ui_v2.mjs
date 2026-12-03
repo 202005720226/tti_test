@@ -26,13 +26,11 @@ try{
  for(let i=0;i<100;i++){if(await evaluate("document.readyState==='complete' && document.getElementById('tti-success')?.textContent.includes('25')"))break;await delay(100);}
  await check('five_equal_cards_p99_right',`(()=>{let a=[...document.querySelectorAll('#tti-summary article')].map(x=>x.getBoundingClientRect());let gaps=a.slice(1).map((r,i)=>r.x-a[i].right);return a.length===5 && Math.max(...a.map(x=>x.width))-Math.min(...a.map(x=>x.width))<1 && Math.max(...gaps)-Math.min(...gaps)<1 && document.getElementById('tti-p99').getBoundingClientRect().x>document.getElementById('tti-p95').getBoundingClientRect().x})()`);
  await check('p99_actual_samples',"document.getElementById('tti-p99').textContent.includes('125')");
- await check('serial_fixed_one',"document.getElementById('tti-concurrency').disabled && document.getElementById('tti-concurrency').value==='1'");
- await check('default_interval_two',"document.getElementById('tti-batch-interval').value==='2'");
- await check('config_order',"[...document.querySelectorAll('.tti-settings > label')].slice(0,3).map(e=>e.textContent).join('|').match(/^执行模式.*执行轮数.*并行沙箱数/)!=null");
- await evaluate("document.getElementById('tti-mode').value='parallel';document.getElementById('tti-mode').dispatchEvent(new Event('change'));document.getElementById('tti-concurrency').value='5';document.getElementById('tti-concurrency').dispatchEvent(new Event('input'));document.getElementById('tti-rounds').value='3';document.getElementById('tti-rounds').dispatchEvent(new Event('input'))");
- await check('three_rounds_five_total15',"document.getElementById('tti-runs').value==='15' && document.getElementById('tti-runs').readOnly");
- await evaluate("document.getElementById('tti-engine').value='async_io';document.getElementById('tti-engine').dispatchEvent(new Event('change'))");
- await check('engine_and_pool_scope',"document.getElementById('tti-engine').value==='async_io' && document.getElementById('tti-connection').parentElement.textContent.includes('应用 HTTP') && document.getElementById('tti-connection').options.length===2");
+ await check('only_total_and_concurrency_visible',"[...document.querySelectorAll('.tti-settings input')].map(x=>x.id).join(',')==='tti-runs,tti-concurrency' && document.querySelectorAll('.tti-settings select').length===0");
+ await check('default_total_and_concurrency',"document.getElementById('tti-runs').value==='3' && document.getElementById('tti-concurrency').value==='1'");
+ await evaluate("document.getElementById('tti-runs').value='105';document.getElementById('tti-concurrency').value='5'");
+ await check('editable_total_above_100',"document.getElementById('tti-runs').value==='105' && !document.getElementById('tti-runs').readOnly && document.getElementById('tti-runs').checkValidity()");
+ await check('no_envd_result_column',"![...document.getElementById('tti-rows').parentElement.tHead.rows[0].cells].some(x=>x.textContent.includes('envd'))");
  await evaluate("document.getElementById('tti-concurrency').value='51'");await check('invalid_51',"!document.getElementById('tti-concurrency').checkValidity()");await evaluate("document.getElementById('tti-concurrency').value='5'");
  for(const [width,name] of [[1440,'batch_ui_desktop_v2.png'],[800,'batch_ui_narrow_v2.png']]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:false});await delay(200);
@@ -46,10 +44,28 @@ try{
  await check('cancel_status_stopped',"document.getElementById('job-detail-title').textContent.includes('已停止') && document.getElementById('cancel-job').hidden");
  await evaluate("document.getElementById('tti-template').value=document.getElementById('tti-template').options[1].value;document.getElementById('tti-template').dispatchEvent(new Event('change'))");
  for(let i=0;i<50;i++){if(await evaluate("document.getElementById('tti-build').options.length>1"))break;await delay(50);}
- await evaluate("document.getElementById('tti-build').value=document.getElementById('tti-build').options[1].value;document.getElementById('tti-build').dispatchEvent(new Event('change'));document.getElementById('tti-diagnostic').value='parallel_delay';document.getElementById('tti-diagnostic').dispatchEvent(new Event('change'))");
+ await evaluate("document.getElementById('tti-build').value=document.getElementById('tti-build').options[1].value;document.getElementById('tti-build').dispatchEvent(new Event('change'));document.getElementById('tti-runs').value='3';document.getElementById('tti-concurrency').value='4'");
  await check('invalid_combination_button_is_testable',"!document.getElementById('start-tti').disabled");
  await evaluate("document.getElementById('start-tti').click()");await delay(100);
- await check('invalid_diagnostic_prevented',"document.getElementById('toast').textContent.includes('执行轮数为1') && document.querySelectorAll('#job-list .job-chip').length===2");
+ await check('concurrency_above_total_prevented',"document.getElementById('toast').textContent.includes('并行沙箱数不能超过总台数') && document.querySelectorAll('#job-list .job-chip').length===2");
+ await evaluate(`(()=>{
+   const originalFetch=window.fetch;
+   window.fetch=(url,options)=>{
+     if(url!=='/api/jobs')return originalFetch(url,options);
+     window.ttiSubmission=JSON.parse(options.body);
+     return Promise.resolve(new Response(JSON.stringify({error:'captured in fixture'}),{status:400}));
+   };
+   document.getElementById('tti-runs').value='105';
+   document.getElementById('tti-concurrency').value='4';
+   document.getElementById('start-tti').click();
+ })()`);
+ await check('submitted_formal_defaults',`(()=>{
+   const c=window.ttiSubmission?.config;
+   return c?.runs===105 && c.concurrency===4 && c.mode==='parallel' &&
+     c.execution_engine==='thread_pool' && c.connection_strategy==='health_job_pool' &&
+     c.diagnostic==='none' && c.diagnostic_delay===1 && c.ready_timeout===60 &&
+     c.health_max_attempts===1 && c.envd_enabled===false && !('rounds' in c) && !('poll_interval' in c);
+ })()`);
  evidence.passed=true;
 }catch(e){evidence.passed=false;evidence.error=String(e);process.exitCode=1;}
 finally{if(socket)socket.close();chrome.kill();server.kill();await fs.writeFile(path.join(out,'browser_acceptance_v2.json'),JSON.stringify(evidence,null,2));console.log(JSON.stringify(evidence));}

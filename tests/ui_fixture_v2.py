@@ -21,7 +21,7 @@ class Fixture(server.App):
                 job=core.Job(ctx,"tti",cfg);job.status=status
                 job.started_at=core.now();job.finished_at=core.now() if status=="succeeded" else None
                 for i in range(1,26):
-                    row=dict.fromkeys(core.CSV_FIELDS,"");row.update(round=i,status="success",sandbox_status="success",sandbox_tti_ms=100+i,create_ms=80+i,openclaw_ready_ms=150+i,openclaw_ready_status="success",target_build_valid=True,cleanup_success=True)
+                    row=dict.fromkeys(core.CSV_FIELDS,"");row.update(round=i,status="success",sandbox_status="success",sandbox_tti_ms=100+i,create_ms=80+i,app_ready_ms=20,tti_total_ms=100+i,openclaw_ready_ms=20,openclaw_ready_status="success",target_build_valid=True,cleanup_success=True)
                     job.rows.append(row)
                 job.completed=25;ctx.jobs[job.id]=job
                 if status=="running":

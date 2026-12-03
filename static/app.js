@@ -188,10 +188,10 @@ function renderTTI() {
   $('metric-tti').innerHTML=`${metric(s.mean)}<em>ms</em>`;
   $('metric-tti-sub').textContent=`最近 ${s.attempted} 轮，成功 ${s.success} 轮`;
   $('tti-downloads').innerHTML=rows.length||job.finished_at?downloads(job):'';
-  $('chart-subtitle').textContent=`${esc(job.config.diagnostic||'none')} · ${job.config.mode==='parallel'?'并行':'串行'} · 最大同时运行 ${job.config.concurrency||1} 个 · ${s.attempted}/${job.config.runs} 轮 · 批次总耗时 ${metric(job.result?.batch_elapsed_ms)} ms（含清理）`;
-  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms,2)}</td><td class="mono">${job.config.envd_enabled===false||r.envd_enabled===false||r.sandbox_status==='disabled'?'Disabled':metric(r.envd_ms,2)}</td><td class="mono">${metric(r.app_ready_ms,2)}</td><td class="mono">${metric(r.tti_total_ms,2)}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="empty-cell">正在等待第一轮结果……</td></tr>';
+  $('chart-subtitle').textContent=`${esc(job.config.diagnostic||'none')} · ${job.config.mode==='parallel'?'并行':'串行'} · 最大同时运行 ${job.config.concurrency||1} 个 · ${s.attempted}/${job.config.runs} 台 · 批次总耗时 ${metric(job.result?.batch_elapsed_ms)} ms（含清理）`;
+  $('tti-rows').innerHTML=rows.length?rows.map(r=>`<tr><td>#${r.round}</td><td>${badge(r.status==='success'?'succeeded':r.status)}</td><td class="mono">${metric(r.create_ms,2)}</td><td class="mono">${metric(r.app_ready_ms,2)}</td><td class="mono">${metric(r.tti_total_ms,2)}</td><td><span class="resource-id">${esc(r.sandbox_id || '未取得实例 ID')}</span>${r.resource_state==='UNKNOWN_RESOURCE_STATE'?'<span class="row-error">创建结果待核实；未取得 ID 不代表资源不存在</span>':''}${r.error?`<span class="row-error">${esc(r.error)}</span>`:''}${r.cleanup_error?`<span class="row-error">清理失败：${esc(r.cleanup_error)}</span>`:''}</td></tr>`).join(''):'<tr><td colspan="6" class="empty-cell">正在等待第一台结果……</td></tr>';
   if(!rows.length)return;
-  const max=Math.max(1,...rows.flatMap(r=>[Number(r.create_ms)||0,Number(r.tti_total_ms)||0]))*1.2;
+  const max=rows.reduce((peak,r)=>Math.max(peak,Number(r.create_ms)||0,Number(r.tti_total_ms)||0),1)*1.2;
   const width=760,height=250,left=60,right=24,top=20,bottom=35,plotW=width-left-right,plotH=height-top-bottom,group=plotW/rows.length,bar=Math.max(1,Math.min(20,group*.26));
   let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="各轮创建耗时与 TTI，单位毫秒">`;
   for(let i=0;i<=4;i++){const y=top+plotH*i/4;svg+=`<line class="grid-line" x1="${left}" x2="${width-right}" y1="${y}" y2="${y}"/><text x="${left-10}" y="${y+3}" text-anchor="end">${Math.round(max*(1-i/4))}</text>`;}
@@ -335,50 +335,18 @@ function bindEvents() {
     $('cloud-sandbox-rows').innerHTML=result.sandboxes.length?result.sandboxes.map(s=>`<tr><td><span class="resource-name mono">${esc(s.id)}</span><span class="resource-id">模板 ${esc(s.template_id)}</span></td><td>${badge(s.state)}</td><td>${esc(s.started_at?new Date(s.started_at).toLocaleString('zh-CN'):'—')}</td><td><button class="btn small secondary" data-cloud-connect="${esc(s.id)}">连接已有实例</button></td></tr>`).join(''):'<tr><td colspan="4" class="empty-cell">当前账号/区域没有返回运行或暂停中的实例。</td></tr>';
   }));
   $('terminal-sandbox').addEventListener('change',controls);
-  function updateTTIMode(){
-    const parallel=$('tti-mode').value==='parallel';
-    $('tti-concurrency-label').hidden=false;
-    if(!parallel)$('tti-concurrency').value=1;
-    $('tti-concurrency').disabled=!parallel;
-  }
-  $('tti-mode').addEventListener('change',updateTTIMode);
-  updateTTIMode();
-  const syncWave = () => {
-    const wave = $('tti-diagnostic').value === 'wave_burst';
-    $('wave-count-label').hidden = !wave;
-    $('tti-runs').readOnly = true;
-    $('tti-mode').disabled = wave;
-    if (wave) {
-      $('tti-mode').value = 'parallel';
-      $('tti-concurrency-label').hidden = false;
-      $('tti-concurrency').disabled = false;
-      $('tti-rounds').value = $('wave-count').value;
-    }
-  };
-  $('tti-diagnostic').addEventListener('change', () => {
-    if ($('tti-diagnostic').value === 'wave_burst') { $('tti-concurrency').value = 8; $('wave-count').value = 3; }
-    syncWave();
-  });
-
-  const syncTotal=()=>{$('tti-runs').value=Number($('tti-rounds').value)*Number($('tti-concurrency').value);};
-  $('tti-mode').addEventListener('change',syncTotal);
-  $('tti-rounds').addEventListener('input',()=>{if($('tti-diagnostic').value==='wave_burst')$('wave-count').value=$('tti-rounds').value;syncTotal();});
-  $('tti-diagnostic').addEventListener('change',syncTotal);
-  $('tti-concurrency').addEventListener('input',syncTotal);
-  $('wave-count').addEventListener('input',()=>{syncWave();syncTotal();});
-  syncTotal();
-  $('tti-concurrency').addEventListener('input', syncWave);
   $('start-tti').addEventListener('click',()=>withButton($('start-tti'),()=>{
-    for (const id of ['tti-runs','tti-rounds','tti-batch-interval','tti-concurrency','wave-count']) {
-      const field=$(id);
-      if (!field.disabled && !field.checkValidity()) throw new Error('请检查总台数、并发数和波次数范围；总轮数最多 100，并发最多 50。');
-    }
-    if(['parallel_delay','serial_create'].includes($('tti-diagnostic').value) && ($('tti-mode').value!=='parallel' || Number($('tti-rounds').value)!==1))throw new Error('延迟/串行创建诊断须选择并行模式且执行轮数为1');
-    return startJob('tti',{...targetConfig(),envd_enabled:$('tti-envd').checked,wave_count:Number($('wave-count').value),recovery_enabled:$('wave-recovery').checked,execution_engine:$('tti-engine').value,connection_strategy:$('tti-connection').value,rounds:Number($('tti-rounds').value),batch_interval_seconds:Number($('tti-batch-interval').value),runs:Number($('tti-runs').value),diagnostic:$('tti-diagnostic').value,diagnostic_delay:Number($('tti-diagnostic-delay').value),mode:$('tti-mode').value,concurrency:Number($('tti-concurrency').value),ready_timeout:Number($('tti-deadline').value),poll_interval:Number($('tti-poll').value),app_port:Number($('tti-port').value),health_path:$('tti-path').value});}));
+    const total=$('tti-runs'), parallel=$('tti-concurrency');
+    const runs=total.valueAsNumber, concurrency=parallel.valueAsNumber;
+    if(!total.checkValidity()||!Number.isSafeInteger(runs))throw new Error('总台数须为正整数');
+    if(!parallel.checkValidity())throw new Error('并行沙箱数须为 1～50 的整数');
+    if(concurrency>runs)throw new Error('并行沙箱数不能超过总台数');
+    return startJob('tti',{...targetConfig(),runs,concurrency,mode:concurrency===1?'serial':'parallel',
+      execution_engine:'thread_pool',connection_strategy:'health_job_pool',diagnostic:'none',
+      diagnostic_delay:1,ready_timeout:60,health_max_attempts:1,envd_enabled:false,batch_interval_seconds:2});
+  }));
   $('template-prev').addEventListener('click',()=>{state.templatePage--;renderTemplates();});
   $('template-next').addEventListener('click',()=>{state.templatePage++;renderTemplates();});
-  const syncEnvd=()=>{$('tti-envd-state').textContent=$('tti-envd').checked?'开启':'关闭';};
-  $('tti-envd').addEventListener('change',syncEnvd);syncEnvd();
   $('manage-jobs').addEventListener('click',()=>{state.managingJobs=!state.managingJobs;renderJobs();});
   $('clear-all-jobs').addEventListener('click',()=>dismissFinishedJobs());
   $('cancel-job').addEventListener('click',()=>withButton($('cancel-job'),async()=>{if(state.activeJob)await api(`/api/jobs/${state.activeJob}/cancel`,{});await pollState();}));
@@ -405,7 +373,7 @@ async function init() {
     const archSelect=$('build-arch');
     archSelect.value=d.arch??'x86_64';
     archSelect.querySelector('[value="arm64"]').disabled=!d.arch;
-    for(const [id,key] of [['build-cpu','cpu'],['build-memory','memory'],['build-port','app_port'],['build-path','health_path'],['tti-port','app_port'],['tti-path','health_path'],['access-port','app_port'],['access-path','health_path'],['remote-user','user'],['remote-cwd','cwd'],['remote-config','config_path']])$(id).value=d[key];
+    for(const [id,key] of [['build-cpu','cpu'],['build-memory','memory'],['build-port','app_port'],['build-path','health_path'],['access-port','app_port'],['access-path','health_path'],['remote-user','user'],['remote-cwd','cwd'],['remote-config','config_path']])$(id).value=d[key];
     $('build-image').value=d.image;$('build-start').value=d.start_cmd;$('build-ready').value=d.ready_cmd;$('build-env').value=JSON.stringify(d.env_vars,null,2);
     controls();await pollState();if(state.connection.connected)await queryTemplates();
     setInterval(pollState,1600);

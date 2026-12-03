@@ -152,6 +152,20 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(stats["openclaw_ready_success_rate"], 0)
         self.assertEqual(stats["round_success_rate"], 0)
 
+    def test_formal_health_probe_does_not_retry(self):
+        _, config = core.prepare_job(session(), "tti", tti_config())
+        for failure, reason in (((502, {}), "attempts_exhausted"), (httpx.ReadTimeout("slow"), "read_timeout")):
+            with self.subTest(reason=reason):
+                calls = []
+                row, _, killed, _ = self.run_round([failure, (200, {"ok": True})],
+                                                   config=config, command_calls=calls)
+                self.assertEqual(row["health_attempts"], 1)
+                self.assertEqual(row["health_stop_reason"], reason)
+                self.assertEqual(row["status"], "failed")
+                self.assertEqual(len(killed), 1)
+                self.assertEqual(calls, [])
+                self.assertEqual(core.statistics_for([row])["timeout_count"], int(reason == "read_timeout"))
+
     def test_openclaw_command_uses_node(self):
         commands = []
         row, *_ = self.run_round(command_calls=commands)
@@ -751,15 +765,20 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"gateway_token"}).json()['gateway_token'],'integration-app-token')
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"pair","request_id":OLD}).json()['exit_code'],0)
             with patch.object(core.httpx,'Client',HTTP),patch.object(core,'ApplicationHTTP',HTTP), patch.object(core, 'health_get', side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
-                result=self.post('/api/jobs',{"kind":"tti","config":tti_config()})
+                result=self.post('/api/jobs',{"kind":"tti","config":tti_config(runs=5,mode="parallel",concurrency=2)})
                 measured=wait_for_job(result.json()['job']['id'])
             self.assertEqual(measured['status'],'succeeded',measured.get('error'))
-            self.assertEqual(measured['stats']['success'],3)
-            self.assertEqual(len(set(http_calls)), 4)
-            self.assertEqual(http_calls[0], measured["result"]["warmup"]["sandbox_id"])
-            self.assertEqual([s.killed for s in sdk_instances], [0, 1, 1, 1, 1])
-            self.assertEqual(measured["result"]["warmup"]["status"], "success")
-            self.assertNotIn(measured["result"]["warmup"]["sandbox_id"], [r["sandbox_id"] for r in measured["rows"]])
+            self.assertEqual(measured['stats']['success'],5)
+            self.assertEqual(len(set(http_calls)), 7)
+            self.assertEqual([b["planned_concurrency"] for b in measured["result"]["batches"]], [2, 2, 1])
+            warmup = measured["result"]["warmup"]
+            self.assertEqual(warmup["status"], "success")
+            self.assertEqual(warmup["cleaned_count"], 2)
+            self.assertEqual(warmup["envd_success_count"], 0)
+            self.assertEqual(set(http_calls[:2]), set(warmup["sandbox_ids"]))
+            self.assertEqual([s.killed for s in sdk_instances], [0] + [1] * 7)
+            self.assertFalse(set(warmup["sandbox_ids"]) & {r["sandbox_id"] for r in measured["rows"]})
+            self.assertTrue(all(r["command_attempts"] == 0 and r["health_attempts"] == 1 for r in measured["rows"]))
             reports = {}
             for ext in ("csv", "summary.csv", "details.csv", "md", "html"):
                 report = self.client.get(f"/api/reports/{measured['id']}.{ext}")
@@ -771,7 +790,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(reports["csv"], reports["summary.csv"])
             summary = {r["metric"]: r for r in csv.DictReader(io.StringIO(reports["summary.csv"].lstrip("\ufeff")))}
             self.assertEqual(set(summary), {"create", "healthz_wait", "e2e_measured"})
-            self.assertTrue(all(r["Count"] == r["Valid_Count"] == "3" for r in summary.values()))
+            self.assertTrue(all(r["Count"] == r["Valid_Count"] == "5" for r in summary.values()))
             for row in summary.values():
                 for key in ("Min", "P50", "P99", "Max", "Mean"):
                     self.assertRegex(row[key], r"^\d+\.\d{2}$")
@@ -779,8 +798,12 @@ class HTTPTests(unittest.TestCase):
             self.assertIn("|" + "|".join(summary["create"][key] for key in core.SUMMARY_FIELDS) + "|", reports["md"])
             details = list(csv.DictReader(io.StringIO(reports["details.csv"].lstrip("\ufeff"))))
             self.assertEqual([r["sandbox_id"] for r in details], [r["sandbox_id"] for r in measured["rows"]])
+            for format in ("html", "md"):
+                self.assertNotIn("envd / ms", reports[format])
+                self.assertNotIn("命令成功率", reports[format])
+            self.assertNotIn("envd_ms", details[0])
+            self.assertNotIn("command_attempts", details[0])
             for row in details:
-                self.assertAlmostEqual(float(row["sandbox_tti_ms"]), float(row["create_ms"]) + float(row["envd_ms"]))
                 self.assertEqual(row["app_ready_ms"], row["openclaw_ready_ms"])
                 self.assertAlmostEqual(float(row["tti_total_ms"]), float(row["create_ms"]) + float(row["app_ready_ms"]))
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"delete"}).status_code,200)
