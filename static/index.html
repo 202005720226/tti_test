@@ -61,10 +61,22 @@
     </section>
 
     <section class="page" id="page-sandboxes" hidden>
-      <div class="page-heading"><div><div class="eyebrow">RUNTIME</div><h1>沙箱管理</h1><p>从所选快照创建实例，执行远程命令，访问 OpenClaw。</p></div><div class="download-actions"><button class="btn secondary needs-auth" id="query-cloud-sandboxes"><svg><use href="#i-refresh"/></svg>查询云端实例</button><button class="btn secondary" id="refresh-state">刷新会话</button></div></div>
+      <div class="page-heading"><div><div class="eyebrow">RUNTIME</div><h1>沙箱管理</h1><p>从所选快照创建实例，执行远程命令，访问 OpenClaw。</p></div><div class="download-actions"><button class="btn secondary" id="refresh-state">刷新会话</button></div></div>
       <section class="card pad"><h2>创建一个沙箱</h2><div class="target-controls"><label>云端模板<select class="template-select" id="sandbox-template"><option value="">请先查询并选择模板</option></select></label><label>可用快照<select class="build-select" id="sandbox-build"><option value="">请先查询快照</option></select></label><button class="btn secondary query-templates">查询</button></div><div class="form-footer"><label>生命周期<select id="sandbox-lifecycle"><option value="continuous" selected>持续运行（24 小时，默认）</option><option value="timed">限时运行</option></select></label><label id="sandbox-timeout-label" class="inline-label" hidden>存活时长<input id="sandbox-timeout" type="number" value="1800" min="60" max="1296000"><span>秒（60–1296000，最多15天）</span></label><button class="btn primary needs-target" id="create-sandbox"><svg><use href="#i-plus"/></svg>使用所选快照创建</button></div><p class="field-help">创建实例复用模板的启动与检查配置，不需要再次填写应用端口。关闭网页不会自动销毁手动实例。持续运行固定申请86400秒，不自动续期；实际到期时间请查询状态。长期运行的实例可能持续占用云端资源，请在使用结束后手动销毁。</p><details class="advanced"><summary>连接已有实例</summary><div class="inline-form"><input id="connect-sandbox-id" placeholder="粘贴已有 Sandbox ID，不是模板 ID" aria-label="已有沙箱 ID"><button id="connect-sandbox" class="btn secondary needs-auth">连接实例</button></div></details></section>
-      <section class="card resource-card" id="cloud-sandbox-card" hidden><div class="section-heading"><div><h2>云端实例查询结果</h2><p>只读查询；创建请求报错时，先核对这里，再连接已有实例，避免重复创建。</p></div></div><div class="table-wrap"><table><thead><tr><th>Sandbox ID / 模板</th><th>状态</th><th>启动时间</th><th>操作</th></tr></thead><tbody id="cloud-sandbox-rows"></tbody></table></div></section>
+      <div class="spaced"><button class="btn primary needs-auth" id="query-cloud-sandboxes"><svg><use href="#i-refresh"/></svg>查询云端实例</button></div>
       <div class="section-heading spaced"><h2>当前会话实例</h2><span class="subtle">仅显示本平台创建或连接的实例</span></div><div id="sandbox-cards" class="sandbox-cards"><div class="card empty-state"><svg><use href="#i-terminal"/></svg><strong>还没有沙箱实例</strong><p>创建后可在这里查看状态、访问服务或销毁实例。</p></div></div>
+      <nav class="sandbox-pagination" id="session-sandbox-pagination" aria-label="当前会话实例分页" hidden>
+        <button class="btn small secondary" id="session-sandbox-prev" type="button">上一页</button>
+        <span id="session-sandbox-page-info"></span>
+        <button class="btn small secondary" id="session-sandbox-next" type="button">下一页</button>
+      </nav>
+      <section class="card resource-card" id="cloud-sandbox-card" hidden><div class="section-heading"><div><h2>云端实例查询结果</h2><p>只读查询；创建请求报错时，先核对这里，再连接已有实例，避免重复创建。</p></div></div><div class="table-wrap"><table><thead><tr><th>Sandbox ID / 模板</th><th>状态</th><th>启动时间</th><th>操作</th></tr></thead><tbody id="cloud-sandbox-rows"></tbody></table></div>
+      <nav class="sandbox-pagination" id="cloud-sandbox-pagination" aria-label="云端实例分页" hidden>
+        <button class="btn small secondary" id="cloud-sandbox-prev" type="button">上一页</button>
+        <span id="cloud-sandbox-page-info"></span>
+        <button class="btn small secondary" id="cloud-sandbox-next" type="button">下一页</button>
+      </nav>
+      </section>
       <section class="card terminal-card"><div class="section-heading"><div><h2>远程操作台</h2><p>命令在华为云沙箱里执行，不是在你的电脑上执行。</p></div><span class="badge dark">ENVD / SDK</span></div><label>操作实例<select id="terminal-sandbox"><option value="">选择一个未销毁的实例</option></select></label><div class="terminal-actions"><button class="btn secondary sandbox-operation" data-action="info">查询状态</button><button class="btn secondary sandbox-operation" data-action="health">检查应用</button><button class="btn secondary sandbox-operation" data-action="access">浏览器访问配置</button><button class="btn secondary sandbox-operation" data-action="gateway_token">获取 Gateway 令牌</button></div><details class="advanced"><summary>远程用户与应用配置</summary><div class="form-grid three"><label>执行用户<input id="remote-user" value="node"></label><label>工作目录<input id="remote-cwd" value="/home/node"></label><label>OpenClaw 配置路径<input id="remote-config" value="/home/node/.openclaw/openclaw.json"></label><label>应用端口<input id="access-port" type="number" value="18789"></label><label>健康路径<input id="access-path" value="/healthz"></label></div></details><label>远程命令<textarea id="remote-command" rows="2" spellcheck="false">id &amp;&amp; pwd &amp;&amp; ls -la</textarea></label><div class="form-footer"><span class="field-help">最长执行 45 秒，支持当前实例中的终端命令。</span><button class="btn primary sandbox-operation" data-action="command"><svg><use href="#i-terminal"/></svg>执行命令</button></div><pre class="terminal-output" id="terminal-output" aria-live="polite">等待执行。输出将显示在这里。</pre><div class="pair-box"><div><strong>浏览器要求设备配对？</strong><p>粘贴网页上 <code>openclaw devices approve</code> 后面的 requestId。</p></div><div class="inline-form"><input id="pair-request-id" placeholder="只粘贴 requestId，不要整条命令" aria-label="浏览器配对 requestId"><button class="btn secondary sandbox-operation" data-action="pair">批准这个浏览器</button></div></div></section>
     </section>
 
@@ -76,8 +88,17 @@
         <div class="tti-settings">
           <label>总台数<input id="tti-runs" type="number" value="3" min="1" step="1" required></label>
           <label>并行沙箱数<input id="tti-concurrency" type="number" value="1" min="1" max="50" step="1" required><small>每批最多同时创建的台数，填 1 按台顺序执行。</small></label>
+          <label>批次间隔（秒）<input id="tti-batch-interval" type="number" value="2" min="0" max="3600" step="0.1" required><small>一批清理完成后，到下一批开始前的等待时间。填 0 则直接开始下一批。</small></label>
           <div class="tti-start"><button class="btn primary needs-target" id="start-tti"><svg><use href="#i-pulse"/></svg>开始 TTI 测试</button><span id="tti-selected-hint">先选择可用快照</span></div>
         </div>
+        <details class="advanced">
+          <summary>应用验证设置</summary>
+          <div class="form-grid two">
+            <label>应用端口<input id="tti-port" type="number" min="1" max="65535" step="1" value="18789" required></label>
+            <label>健康路径<input id="tti-path" value="/healthz" required></label>
+          </div>
+          <p class="field-help">填写测试应用实际监听的端口和健康检查路径。OpenClaw 默认使用 18789 和 /healthz。</p>
+        </details>
       </section>
       <div class="measurement-note"><span class="note-dot"></span><p><strong>端到端 TTI 从发出 Create 请求计到健康检查首次通过。</strong> 应用就绪从 Create 返回开始计时。正式测试前先跑同样并发数的预热批，结果单独记录。每批完成后清理实例。</p></div>
       <div id="tti-summary" class="metric-grid small-metrics"><article class="metric card"><span>成功 / 已记录</span><strong id="tti-success">—</strong><small id="tti-rate">等待测试</small></article><article class="metric card"><span>平均端到端 TTI</span><strong id="tti-mean">—<em>ms</em></strong><small>仅统计成功轮次</small></article><article class="metric card"><span>P50</span><strong id="tti-p50">—<em>ms</em></strong><small>成功样本中位数</small></article><article class="metric card"><span>P95</span><strong id="tti-p95">—<em>ms</em></strong><small id="tti-p95-note">至少 20 个成功样本</small></article><article class="metric card"><span>P99</span><strong id="tti-p99">N/A<em>ms</em></strong><small id="tti-p99-note">有效样本少于100，尾部稳定性有限</small></article></div>

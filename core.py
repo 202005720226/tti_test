@@ -252,24 +252,30 @@ class Cloud:
             raise RuntimeError(f"{method} {path} → HTTP {response.status_code}：{message}")
         return (response.json() if response.content else {}), response.headers
 
-    def templates(self):
+    def _list_paginated(self, path, id_field, list_name):
         output, cursor, seen = {}, None, set()
         while True:
             params = {"limit": 100}
             if cursor:
                 params["nextToken"] = cursor
-            data, headers = self.request("GET", "/v2/templates", params=params)
+            data, headers = self.request("GET", path, params=params)
             if not isinstance(data, list):
-                raise RuntimeError("模板列表格式异常：预期数组")
+                raise RuntimeError(f"{list_name}列表格式异常：预期数组")
             for item in data:
-                if isinstance(item, dict) and item.get("templateID"):
-                    output[item["templateID"]] = item
+                if isinstance(item, dict) and item.get(id_field):
+                    output[item[id_field]] = item
             cursor = headers.get("X-Next-Token")
             if not cursor:
                 return list(output.values())
             if cursor in seen:
                 raise RuntimeError("分页游标重复，已停止查询")
             seen.add(cursor)
+
+    def templates(self):
+        return self._list_paginated("/v2/templates", "templateID", "模板")
+
+    def sandboxes(self):
+        return self._list_paginated("/v2/sandboxes", "sandboxID", "云端实例")
 
     def template(self, tid):
         return self.request("GET", f"/templates/{identifier(tid)}")[0]
@@ -930,7 +936,7 @@ def work_tti(job, cloud, config):
     mode = config.get("mode", "serial")
     workers = config.get("concurrency", 1) if mode == "parallel" else 1
     job.log(f"执行模式：{'并行' if mode == 'parallel' else '串行'}；总轮数 {config['runs']}；最大同时运行 {workers} 个沙箱")
-    job.log("当前计时：Create 请求开始 → /healthz 首次 HTTP 200 且 JSON ok=true（端到端 TTI）；envd 为独立诊断")
+    job.log(f"当前计时：Create 请求开始 → {config['health_path']} 首次 HTTP 200 且 JSON ok=true（端到端 TTI）")
     job.log("尚未实现 WebSocket 认证和设备配对 TTI；不含模板构建、销毁或模型首字延迟")
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / f"tti_{job.id}.csv"
@@ -1299,22 +1305,22 @@ def report_markdown(job):
         f"- 计划批数：{batches}；计划总台数：{planned}；已记录：{stats['attempted']}；TTI有效成功：{stats['success']}",
         f"- 批次总耗时：{fmt(data['result'].get('batch_elapsed_ms'))} ms（包括实例清理）", "",
         "## 测量口径", "",
-        "TTI = 从 Create 请求开始到 /healthz 首次 HTTP 200 且 JSON ok=true（T2−T0）。应用就绪 = T2−T1。历史未知口径字段不用于推算 TTI。",
+        f"TTI = 从 Create 请求开始到 `{cfg.get('health_path', DEFAULTS['health_path'])}` 首次 HTTP 200 且 JSON ok=true（T2−T0）。应用就绪 = T2−T1。历史未知口径字段不用于推算 TTI。",
         *(["envd 耗时从创建响应返回计到首条验证命令通过。"] if envd_enabled else []),
-        "包含 SDK、网关网络、认证和轮询等待；不包含客户端初始化、模板构建、销毁、浏览器配对或模型首字延迟。", 
+        "包含 SDK、网关网络、认证和健康检查等待；不包含客户端初始化、模板构建、销毁、浏览器配对或模型首字延迟。",
         "WebSocket 认证成功且包含设备配对的 Interactive TTI 尚未接入，本次不得作为该口径的测量结果。",
         "每轮新建实例，但不保证云端冷启动。每轮检查当前默认快照，并在计时结束后核对实例实际 buildID。", "",
         "## 汇总", "", "| 指标 | 结果 |", "| --- | --- |",
         *([f"| 原始首次命令成功率 | {fmt(stats['first_command_success_rate'])}% |"] if envd_enabled else []),
         f"| 有效目标 端到端 TTI 成功率 | {fmt(stats['success_rate'])}% |",
         f"| OpenClaw Ready 成功率 | {fmt(stats['openclaw_ready_success_rate'])}% |",
-        f"| 完整轮次成功率（含清理） | {fmt(stats['round_success_rate'])}% |", f"| 平均 端到端 TTI / ms | {fmt(stats['mean'])} |",
-        f"| P99 / ms | {fmt(stats['p99'])} |",
+        f"| 完整轮次成功率（含清理） | {fmt(stats['round_success_rate'])}% |", f"| 平均 端到端 TTI / ms | {format_report_ms(stats['mean'], '未测得')} |",
+        f"| P99 / ms | {format_report_ms(stats['p99'], '未测得')} |",
         f"| P99 样本提示 | {'有效样本少于100，尾部稳定性有限' if stats['p99_limited_samples'] else 'nearest-rank'} |",
         f"| 失败 / 超时记录数 | {stats['failed_count']} / {stats['timeout_count']} |",
-        f"| P50 / ms | {fmt(stats['p50'])} |",
-        f"| P95 / ms | {stats['p95'] if stats['p95'] is not None else '不提供：成功样本少于 20'} |",
-        f"| 最小 / 最大 端到端 TTI / ms | {fmt(stats['min'])} / {fmt(stats['max'])} |",
+        f"| P50 / ms | {format_report_ms(stats['p50'], '未测得')} |",
+        f"| P95 / ms | {format_report_ms(stats['p95'], '不提供：成功样本少于 20')} |",
+        f"| 最小 / 最大 端到端 TTI / ms | {format_report_ms(stats['min'], '未测得')} / {format_report_ms(stats['max'], '未测得')} |",
         f"| 清理失败轮数 | {stats['cleanup_failures']} |", "",
         "## 批次记录", "", json.dumps(data["result"].get("batches", []), ensure_ascii=False), "",
         "## 逐轮结果", ""]
@@ -1385,13 +1391,13 @@ def report_html(job):
     envd_note = "envd 耗时从创建返回计到首条验证命令通过。" if cfg.get("envd_enabled", True) else ""
     errors = "".join(f'<li>第 {r["round"]} 轮 · {label}：{e(r[fieldname])}</li>' for r in rows for fieldname, label in (("error", "测试"), ("cleanup_error", "清理")) if r[fieldname])
     stats_cards = "".join(f'<article><small>{label}</small><strong>{e(value)}</strong></article>' for label, value in (
-        ("成功 / 已记录", f'{stats["success"]} / {stats["attempted"]}'), ("平均 端到端 TTI / ms", stats["mean"]),
-        ("P50 / ms", stats["p50"]), ("P95 / ms", stats["p95"]), ("P99 / ms", stats["p99"] if stats["p99"] is not None else "N/A")))
+        ("成功 / 已记录", f'{stats["success"]} / {stats["attempted"]}'), ("平均 端到端 TTI / ms", format_report_ms(stats["mean"])),
+        ("P50 / ms", format_report_ms(stats["p50"])), ("P95 / ms", format_report_ms(stats["p95"])), ("P99 / ms", format_report_ms(stats["p99"], "N/A"))))
     return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenClaw 测试报告</title>
 <style>body{{max-width:1040px;margin:52px auto;padding:0 28px;color:#213d30;font:14px/1.8 system-ui;background:#fff}}.eyebrow{{font-size:10px;letter-spacing:2px;color:#819a74}}h1{{font-size:32px;line-height:1.3;margin:12px 0}}h2{{font-size:19px;margin:30px 0 15px}}.sub{{color:#8d9d83;font-size:12px}}.line{{height:3px;background:#168564;margin:28px 0}}.stats{{display:grid;grid-template-columns:repeat(5,1fr);gap:15px}}article{{background:#f1f6ec;border:1px solid #dde8d4;border-radius:9px;padding:19px}}article small{{font-size:11px;color:#849a74}}article strong{{display:block;font-size:25px;font-weight:550}}table{{width:100%;border-collapse:collapse;font-size:12px}}td,th{{padding:12px;text-align:left;border-bottom:1px solid #e1e9d8;overflow-wrap:anywhere}}th{{background:#f2f6ec;color:#839a73;font-weight:500}}.id{{font-size:10px;font-family:monospace}}.context td:first-child{{width:150px;color:#879d76}}.bar{{display:flex;align-items:center;gap:12px;font-size:11px;margin:11px 0}}.bar span{{width:30px}}.bar>div{{flex:1;background:#f1f5eb;border-radius:4px;overflow:hidden}}.bar i{{display:block;height:19px;min-width:1px;background:#228760;border-radius:4px}}.bar b{{width:100px;font-size:10px;font-weight:500}}.note{{background:#f5f8f0;border-left:3px solid #81a66c;padding:14px 18px;font-size:12px;color:#7b916b}}li{{margin:7px 0;overflow-wrap:anywhere}}footer{{font-size:10px;color:#a1b094;border-top:1px solid #e1e9d8;margin-top:30px;padding-top:15px}}@media print{{body{{margin:10px;max-width:none}}article,table,.note{{break-inside:avoid}}}}@media(max-width:650px){{body{{padding:0 17px;margin:30px auto}}.stats{{grid-template-columns:1fr 1fr}}.id{{font-size:8px}}td,th{{padding:8px}}h1{{font-size:26px}}}}</style></head><body>
 <div class="eyebrow">AGENTSPHERE LAB / TEST REPORT</div><h1>OpenClaw 沙箱 TTI 测试报告</h1><p class="sub">{e(data["started_at"])} — {e(data["finished_at"] or "进行中")} · 状态 {e(data["status"])}</p><div class="line"></div>
 <div class="stats">{stats_cards}</div><p class="sub">模式：{e('并行' if cfg.get('mode') == 'parallel' else '串行')}（最大同时运行 {e(cfg.get('concurrency', 1))} 个） · 批次总耗时 {e(data['result'].get('batch_elapsed_ms'))} ms（包含清理） · 成功率 {e(stats["success_rate"])}% · 请求 {e(cfg.get("runs"))} 轮 · 清理失败 {stats["cleanup_failures"]} 轮。成功样本少于 20 时不提供 P95。</p>
-<h2>测量口径</h2><div class="note">端到端 TTI：Create 请求开始至 /healthz 首次 HTTP 200 且 JSON ok=true；应用就绪：Create 返回至健康响应。{envd_note}历史未知计时口径不推算。包含 SDK、客户端网络、网关认证和轮询；不含模板构建、初始化客户端、额外快照核对、销毁、浏览器配对和模型首字延迟。设备配对 + WebSocket Interactive TTI 尚未实现，不能将本次结果冒充 Interactive TTI。每轮新建实例，不保证冷启动。</div>
+<h2>测量口径</h2><div class="note">端到端 TTI：Create 请求开始至 <code>{e(cfg.get("health_path", DEFAULTS["health_path"]))}</code> 首次 HTTP 200 且 JSON ok=true；应用就绪：Create 返回至健康响应。{envd_note}历史未知计时口径不推算。包含 SDK、客户端网络、网关认证和健康检查等待；不含模板构建、初始化客户端、额外快照核对、销毁、浏览器配对和模型首字延迟。设备配对 + WebSocket Interactive TTI 尚未实现，不能将本次结果冒充 Interactive TTI。每轮新建实例，不保证冷启动。</div>
 <h2>环境与目标</h2><table class="context"><tbody><tr><td>任务 ID</td><td>{e(job.id)}</td></tr><tr><td>模板名称</td><td>{e(env.get("template_name"))}</td></tr><tr><td>模板 ID</td><td>{e(cfg.get("template_id"))}</td></tr><tr><td>所选快照 ID</td><td>{e(cfg.get("build_id"))}</td></tr><tr><td>规格</td><td>{e(env.get("cpu"))} vCPU / {e(env.get("memory_mb"))} MB</td></tr><tr><td>应用接口</td><td>{e(cfg.get("app_port"))}{e(cfg.get("health_path"))}</td></tr><tr><td>API 地址</td><td>{e(env.get("api_url"))}</td></tr><tr><td>SDK 版本</td><td>{e(json.dumps(env.get("versions", {}),ensure_ascii=False))}</td></tr></tbody></table>
 <h2>逐轮 TTI</h2>{bars or '<p class="sub">没有记录到测量样本。</p>'}
 <table><thead><tr><th>轮次</th><th>状态</th>{timing_headers}<th>Sandbox ID</th></tr></thead><tbody>{"".join(records)}</tbody></table>

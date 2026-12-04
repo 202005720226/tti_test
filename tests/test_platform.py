@@ -703,13 +703,18 @@ class HTTPTests(unittest.TestCase):
 
     def test_cloud_sandbox_query_is_read_only_and_redacts_access_fields(self):
         self.ctx().settings=core.Settings(KEY, sandbox_url="https://gateway.example.com", gateway_id=core.DEFAULTS["gateway_id"])
-        raw=[{'sandboxID':SID,'templateID':TID,'buildID':BID,'state':'running','envdAccessToken':'do-not-return-this'}]
-        with patch.object(core.Cloud,'request',return_value=(raw,{})) as request:
-            response=self.client.get('/api/cloud-sandboxes')
-        self.assertEqual(response.status_code,200)
-        self.assertEqual(response.json()['sandboxes'][0]['id'],SID)
-        self.assertNotIn('do-not-return-this',response.text)
-        self.assertEqual(request.call_args.args[:2],('GET','/v2/sandboxes'))
+        first = [{'sandboxID':SID,'templateID':TID,'buildID':BID,'state':'running','envdAccessToken':'do-not-return-this'}]
+        second = [{'sandboxID':SID,'state':'paused'}, {'sandboxID':OLD,'state':'running'}]
+        with patch.object(core.Cloud, 'request', side_effect=[(first, {'X-Next-Token':'next'}), (second, {})]) as request:
+            response = self.client.get('/api/cloud-sandboxes')
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()['sandboxes']
+        self.assertEqual([row['id'] for row in rows], [SID, OLD])
+        self.assertEqual(rows[0]['state'], 'paused')
+        self.assertNotIn('do-not-return-this', response.text)
+        self.assertEqual([call.args for call in request.call_args_list], [('GET', '/v2/sandboxes')] * 2)
+        self.assertEqual([call.kwargs['params'] for call in request.call_args_list],
+                         [{'limit': 100}, {'limit': 100, 'nextToken': 'next'}])
 
     def test_end_to_end_local_routes_with_simulated_cloud(self):
         created=[];sdk_instances=[];http_calls=[];cloud_calls=[]
@@ -738,6 +743,8 @@ class HTTPTests(unittest.TestCase):
             def __exit__(self,*args):pass
             def close(self):pass
             def get(self,url,headers,timeout):
+                self_outer.assertEqual(url, 'https://gateway.example.com/ready')
+                self_outer.assertEqual(headers['E2b-Sandbox-Port'], '8080')
                 http_calls.append(headers['E2b-Sandbox-Id'])
                 return httpx.Response(200,json={"ok":True})
         self_outer=self
@@ -765,7 +772,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"gateway_token"}).json()['gateway_token'],'integration-app-token')
             self.assertEqual(self.post(f'/api/sandboxes/{sid}/action',{"action":"pair","request_id":OLD}).json()['exit_code'],0)
             with patch.object(core.httpx,'Client',HTTP),patch.object(core,'ApplicationHTTP',HTTP), patch.object(core, 'health_get', side_effect=lambda url, headers, timeout: HTTP.__new__(HTTP).get(url, headers, timeout)):
-                result=self.post('/api/jobs',{"kind":"tti","config":tti_config(runs=5,mode="parallel",concurrency=2)})
+                result=self.post('/api/jobs',{"kind":"tti","config":tti_config(runs=5,mode="parallel",concurrency=2,app_port=8080,health_path="/ready")})
                 measured=wait_for_job(result.json()['job']['id'])
             self.assertEqual(measured['status'],'succeeded',measured.get('error'))
             self.assertEqual(measured['stats']['success'],5)
@@ -788,6 +795,9 @@ class HTTPTests(unittest.TestCase):
                 self.assertNotIn("integration-app-token", report.text)
                 reports[ext] = report.text
             self.assertEqual(reports["csv"], reports["summary.csv"])
+            self.assertIn("到 `/ready` 首次 HTTP 200", reports["md"])
+            self.assertIn("至 <code>/ready</code> 首次 HTTP 200", reports["html"])
+            self.assertTrue(any("→ /ready 首次" in log["message"] for log in measured["logs"]))
             summary = {r["metric"]: r for r in csv.DictReader(io.StringIO(reports["summary.csv"].lstrip("\ufeff")))}
             self.assertEqual(set(summary), {"create", "healthz_wait", "e2e_measured"})
             self.assertTrue(all(r["Count"] == r["Valid_Count"] == "5" for r in summary.values()))

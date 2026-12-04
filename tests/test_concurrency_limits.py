@@ -40,6 +40,9 @@ class ConcurrencyLimits(unittest.TestCase):
         html=(Path(core.ROOT)/'static/index.html').read_text(encoding='utf-8')
         self.assertIn('id="tti-concurrency" type="number" value="1" min="1" max="50"',html)
         self.assertIn('id="tti-runs" type="number" value="3" min="1" step="1" required', html)
+        self.assertIn('id="tti-batch-interval" type="number" value="2" min="0" max="3600" step="0.1" required', html)
+        self.assertIn('id="tti-port" type="number"', html)
+        self.assertIn('id="tti-path" value="/healthz"', html)
         for removed in ("tti-rounds", "tti-engine", "tti-connection", "tti-diagnostic", "tti-envd",
-                        "tti-deadline", "tti-poll", "tti-mode", "tti-batch-interval"):
+                        "tti-deadline", "tti-poll", "tti-mode"):
             self.assertNotIn(f'id="{removed}"',html)

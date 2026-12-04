@@ -133,9 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"templates": [template_summary(r) for r in self.cloud().templates()]})
             if path == "/api/cloud-sandboxes":
                 # 创建请求返回不确定错误时，先只读查询已有实例，不盲目重新 POST 创建。
-                data, _ = self.cloud().request("GET", "/v2/sandboxes", params={"limit": 100})
-                if not isinstance(data, list):
-                    raise RuntimeError("云端实例列表格式异常")
+                data = self.cloud().sandboxes()
                 rows = [{"id": r.get("sandboxID"), "template_id": r.get("templateID"),
                          "build_id": r.get("buildID") or r.get("buidID"),
                          "state": r.get("state"), "started_at": r.get("startedAt"), "end_at": r.get("endAt")}
